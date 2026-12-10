@@ -1,8 +1,15 @@
-"""One learning agent run: discover new content → pick the best → read/watch fully → learn → digest."""
-import logging
-from datetime import datetime, timezone
+"""The learning pipeline.
 
-from . import articles, config, db, knowledge, llm, youtube
+For every active agent: discover new content → screen it (Haiku) → get the full text (audio-only for
+videos) → drop duplicates. Then, for all agents together: read & take notes (Haiku), write one digest
+per topic and update each agent's knowledge notes (Sonnet). The nightly run sends the Claude work
+through the Batch API (50% cheaper)."""
+import logging
+from collections import defaultdict
+from datetime import datetime, timezone
+from urllib.parse import urlparse
+
+from . import articles, config, costs, db, knowledge, llm, youtube
 
 log = logging.getLogger(__name__)
 
@@ -14,66 +21,119 @@ def _langs(agent):
 # ---------- discovery ----------
 def discover(agent):
     if agent["kind"] == "youtube":
-        found = youtube.search(agent["queries"], _langs(agent), config.LOOKBACK_DAYS)
-        cands = [{"source_id": v["id"], "url": v["url"], "title": v["title"],
-                  "source": v["channel"], "published_at": v["published_at"],
-                  "extra": f"{v.get('minutes')} دقيقة، {v.get('views', 0):,} مشاهدة",
+        found = youtube.from_channels(agent["channels"], config.LOOKBACK_DAYS)
+        queries = agent["queries"] if len(agent["channels"]) < 5 else agent["queries"][:2]
+        for vid, v in youtube.search(queries, _langs(agent), config.LOOKBACK_DAYS).items():
+            found.setdefault(vid, v)
+        found = youtube.add_details(found)
+        cands = [{"source_id": v["id"], "url": v["url"], "title": v["title"], "source": v["channel"],
+                  "channel_id": v["channel_id"], "published_at": v["published_at"], "image": v["image"],
+                  "trusted": v["trusted"],
+                  "extra": f"{v.get('minutes', '?')} دقيقة، {v.get('views', 0):,} مشاهدة",
                   "snippet": v["description"][:250], "raw": v} for v in found.values()]
     else:
-        raw = articles.from_feeds(agent["feeds"], config.LOOKBACK_DAYS) + articles.from_web_search(agent)
         cands, seen = [], set()
-        for a in raw:
+        followed = {urlparse(f).netloc.removeprefix("www.").removeprefix("feeds.") for f in agent["feeds"]}
+        for a in articles.discover(agent):
             sid = articles.source_id(a["url"])
             if sid in seen:
                 continue
             seen.add(sid)
             cands.append({"source_id": sid, "url": a["url"], "title": a["title"], "source": a["source"],
-                          "published_at": a["published_at"], "extra": "", "snippet": a["snippet"], "raw": a})
+                          "channel_id": "", "published_at": a["published_at"], "image": a["image"],
+                          "trusted": any(a["source"].endswith(d) for d in followed),
+                          "extra": "", "snippet": a["snippet"], "raw": a})
     already = db.seen_source_ids(agent["id"], [c["source_id"] for c in cands], config.MAX_ATTEMPTS)
     return [c for c in cands if c["source_id"] not in already]
 
 
 def select(agent, cands):
-    """Ask Claude to rank candidates by depth/quality and reject clickbait or off-topic ones."""
+    """Haiku ranks candidates by depth/quality, using the owner's 👍/👎 history as taste guide."""
     if not cands:
         return [], []
+    cands = cands[:80]
     listing = "\n".join(
-        f"{i}. {c['title']} | {c['source']} | {c['published_at'] or ''} | {c['extra']} | {c['snippet']}"
-        for i, c in enumerate(cands[:80]))
+        f"{i}. {'⭐ ' if c['trusted'] else ''}{c['title']} | {c['source']} | {c['published_at'] or ''} | "
+        f"{c['extra']} | {c['snippet']}" for i, c in enumerate(cands))
+    liked, disliked = db.feedback_examples(agent["topic"])
+    taste = ""
+    if liked:
+        taste += "\nأمثلة لمصادر أعجبت المستخدم:\n- " + "\n- ".join(liked)
+    if disliked:
+        taste += "\nأمثلة لمصادر لم تعجبه (تجنّب ما يشبهها):\n- " + "\n- ".join(disliked)
     kind = "فيديوهات يوتيوب" if agent["kind"] == "youtube" else "مقالات"
     prompt = (
-        f"أنت محرر محتوى صارم لوكيل تعلّم يتابع موضوع: {agent['name']} — {agent['description']}.\n"
-        f"هذه {kind} جديدة مرشحة:\n{listing}\n\n"
+        f"أنت محرر محتوى صارم لوكيل تعلّم يتابع موضوع: {agent['topic']} — {agent['description']}.\n"
+        f"هذه {kind} جديدة مرشحة (⭐ = من مصدر يتابعه المستخدم ويثق به):\n{listing}\n{taste}\n\n"
         f"اختر حتى {config.ITEMS_PER_RUN * 2} عناصر الأعلى قيمة معرفية، مرتبة من الأفضل: محتوى عميق، "
         "من مصادر موثوقة أو خبراء حقيقيين، يقدم أفكاراً أو أطراً أو بيانات قابلة للتطبيق. "
-        "وارفض بوضوح ما هو: عناوين مبالغ فيها (clickbait)، تسويق أو بيع دورات، محتوى سطحي أو مكرر، "
+        "وارفض بوضوح ما هو: عناوين مبالغ فيها، تسويق أو بيع دورات، محتوى سطحي أو مكرر، "
         "أخبار عابرة بلا تحليل، أو خارج الموضوع. لا تضع في أي من القائمتين ما هو مقبول لكنه أقل أولوية.\n"
-        'الصيغة: {"selected": [أرقام], "rejected": [أرقام]}'
-    )
+        'الصيغة: {"selected": [أرقام], "rejected": [أرقام]}')
     try:
-        res = llm.ask_json(prompt, model=config.CLAUDE_FAST_MODEL, max_tokens=800)
-        sel = [cands[i] for i in res.get("selected", []) if isinstance(i, int) and 0 <= i < len(cands)]
-        rej = [cands[i] for i in res.get("rejected", []) if isinstance(i, int) and 0 <= i < len(cands)]
-        return sel, rej
+        res = llm.ask_json(prompt, model=config.CLAUDE_FAST_MODEL, max_tokens=800, note="select")
+        pick = lambda key: [cands[i] for i in res.get(key, []) if isinstance(i, int) and 0 <= i < len(cands)]
+        return pick("selected"), pick("rejected")
     except Exception as e:
         log.warning("selection failed, using order: %s", e)
         return cands[: config.ITEMS_PER_RUN * 2], []
 
 
+def _pub(agent, c):
+    p = c.get("published_at")
+    if not p:
+        return None
+    try:
+        return datetime.fromisoformat(str(p).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _save(agent, c, **kw):
+    return db.save_item(agent["id"], c["source_id"], c["url"], c["title"], c["source"], _pub(agent, c),
+                        image_url=c.get("image", ""), channel_id=c.get("channel_id", ""), **kw)
+
+
+def prepare(agent):
+    """Find, screen and fetch up to ITEMS_PER_RUN new sources for one agent."""
+    cands = discover(agent)
+    selected, rejected = select(agent, cands)
+    for c in rejected:
+        _save(agent, c, status="rejected")
+    ready = []
+    for c in selected:
+        if len(ready) >= config.ITEMS_PER_RUN:
+            break
+        try:
+            if agent["kind"] == "youtube":
+                content, method = youtube.get_content(c["raw"])
+            else:
+                content, author, title, image, method = articles.fetch(c["raw"])
+                if len(content) < config.MIN_ARTICLE_CHARS:
+                    raise RuntimeError(f"article text too short ({len(content)} chars)")
+                c["title"] = c["title"] or title
+                c["image"] = c["image"] or image
+                if author:
+                    c["source"] = f"{c['source']} — {author}"
+        except Exception as e:
+            log.info("skip %s: %s", c["url"], e)
+            _save(agent, c, status="failed", error=str(e))
+            continue
+        try:
+            dup = knowledge.is_duplicate(content)
+        except Exception as e:
+            log.warning("duplicate check failed: %s", e)
+            dup = False
+        if dup:
+            log.info("duplicate content, skipped: %s", c["url"])
+            _save(agent, c, content_method=method, status="duplicate")
+            continue
+        ready.append({"agent": agent, "cand": c, "content": content[:config.MAX_CONTENT_CHARS], "method": method})
+    log.info("agent %s: %d candidates, %d ready", agent["id"], len(cands), len(ready))
+    return ready
+
+
 # ---------- learning ----------
-def get_content(agent, cand):
-    if agent["kind"] == "youtube":
-        return youtube.get_content(cand["raw"])
-    text, author, title = articles.fetch_text(cand["url"])
-    if len(text) < config.MIN_ARTICLE_CHARS:
-        raise RuntimeError(f"article text too short ({len(text)} chars)")
-    if title and not cand["title"]:
-        cand["title"] = title
-    if author:
-        cand["source"] = f"{cand['source']} — {author}"
-    return text, "article"
-
-
 def _split_parts(text, size):
     if len(text) <= size:
         return [text]
@@ -87,125 +147,186 @@ def _split_parts(text, size):
     return parts
 
 
-def learn(agent, cand, content):
-    """Read the full content. Long content (e.g. a 2–3 hour podcast) is read in parts
-    so nothing is cut and each call stays in Haiku's cheaper price band."""
-    kind = "فيديو" if agent["kind"] == "youtube" else "مقال"
-    content = content[:config.MAX_CONTENT_CHARS]
-    parts = _split_parts(content, config.PART_CHARS)
-    if len(parts) > 1:
-        part_notes = []
-        for n, part in enumerate(parts, 1):
-            p = (
-                f"هذا الجزء {n} من {len(parts)} من {kind} بعنوان «{cand['title']}» من {cand['source']}، "
-                f"ضمن متابعة موضوع: {agent['name']}.\n<content>\n{part}\n</content>\n\n"
-                f"اكتب بـ{config.SUMMARY_LANGUAGE} ملاحظات تفصيلية بكل الأفكار والأطر والأمثلة والأرقام "
-                "والدروس العملية الواردة في هذا الجزء. ملاحظات فقط، دون مقدمة."
-            )
-            part_notes.append(f"— الجزء {n} —\n" + llm.ask(p, model=config.CLAUDE_LEARN_MODEL, max_tokens=3000))
-        content = "\n\n".join(part_notes)
-        kind = f"{kind} (ملاحظات تفصيلية مأخوذة من كامل محتواه على أجزاء)"
-    prompt = (
-        f"أنت وكيل تعلّم متخصص في: {agent['name']} — {agent['description']}.\n"
-        f"هذا المحتوى الكامل لـ{kind} بعنوان «{cand['title']}» من {cand['source']}:\n\n"
+def _learn_prompt(p, content, from_parts=False):
+    a, c = p["agent"], p["cand"]
+    kind = "فيديو" if a["kind"] == "youtube" else "مقال"
+    if from_parts:
+        kind += " (ملاحظات تفصيلية مأخوذة من كامل محتواه على أجزاء)"
+    return (
+        f"أنت وكيل تعلّم متخصص في: {a['topic']} — {a['description']}.\n"
+        f"هذا المحتوى الكامل لـ{kind} بعنوان «{c['title']}» من {c['source']}:\n\n"
         f"<content>\n{content}\n</content>\n\n"
-        f"اكتب بـ{config.SUMMARY_LANGUAGE} ملاحظات تعلّم دقيقة (لا ملخصاً عاماً):\n"
+        f"اكتب بـ{config.SUMMARY_LANGUAGE} ملاحظات تعلّم دقيقة (لا ملخصاً عاماً)، بفقرات قصيرة ونقاط تبدأ بـ «•»:\n"
         "- الفكرة المحورية في جملتين.\n"
         "- أهم الأفكار والأطر والنماذج، مع الأرقام والأمثلة المحددة إن وجدت.\n"
         "- الدروس العملية القابلة للتطبيق.\n"
         "- أي رأي مخالف للشائع أو تحفظ يستحق الانتباه.\n"
-        "ثم قيّم القيمة المعرفية الفعلية من 1 إلى 10 (10 = عميق ومفيد جداً، 1 = سطحي أو تسويقي).\n"
-        'الصيغة: {"notes": "نص الملاحظات", "score": رقم, "one_line": "سطر واحد يلخص أهم درس"}'
-    )
-    res = llm.ask_json(prompt, model=config.CLAUDE_LEARN_MODEL, max_tokens=3000)
-    return res.get("notes", ""), int(res.get("score", 5) or 5), res.get("one_line", "")
+        "ثم قيّم القيمة المعرفية الفعلية من 1 إلى 10 (10 = عميق ومفيد جداً، 1 = سطحي أو تسويقي)، "
+        "واكتب سطراً واحداً جذاباً (أقل من 25 كلمة) يلخص أهم درس، ليظهر تحت العنوان.\n"
+        'الصيغة: {"notes": "نص الملاحظات", "score": رقم, "one_line": "السطر"}')
 
 
-def compose_digest(agent, learned):
+def learn_all(preps, use_batch=False):
+    """Read every prepared source with Haiku (in parts when long). Returns [(prep, notes, score, line)]."""
+    stage1, multipart = [], {}
+    for i, p in enumerate(preps):
+        parts = _split_parts(p["content"], config.PART_CHARS)
+        if len(parts) == 1:
+            stage1.append({"id": f"l{i}", "prompt": _learn_prompt(p, p["content"]), "json": True,
+                           "model": config.CLAUDE_LEARN_MODEL, "max_tokens": 3000})
+        else:
+            multipart[i] = len(parts)
+            c = p["cand"]
+            for n, part in enumerate(parts, 1):
+                stage1.append({"id": f"p{i}_{n}", "model": config.CLAUDE_LEARN_MODEL, "max_tokens": 3000, "prompt": (
+                    f"هذا الجزء {n} من {len(parts)} من محتوى بعنوان «{c['title']}» من {c['source']}، "
+                    f"ضمن متابعة موضوع: {p['agent']['topic']}.\n<content>\n{part}\n</content>\n\n"
+                    f"اكتب بـ{config.SUMMARY_LANGUAGE} ملاحظات تفصيلية بكل الأفكار والأطر والأمثلة والأرقام "
+                    "والدروس العملية الواردة في هذا الجزء. ملاحظات فقط، دون مقدمة.")})
+    res = llm.run_many(stage1, use_batch, note="learn")
+    stage2 = []
+    for i, n in multipart.items():
+        notes = "\n\n".join(f"— الجزء {k} —\n{res.get(f'p{i}_{k}', '')}" for k in range(1, n + 1))
+        stage2.append({"id": f"l{i}", "prompt": _learn_prompt(preps[i], notes, True), "json": True,
+                       "model": config.CLAUDE_LEARN_MODEL, "max_tokens": 3000})
+    res.update(llm.run_many(stage2, use_batch, note="learn merge"))
+    out = []
+    for i, p in enumerate(preps):
+        text = res.get(f"l{i}")
+        try:
+            j = llm.parse_json(text) if text else None
+        except Exception:
+            j = None
+        if j is None:
+            try:
+                j = llm.ask_json(_learn_prompt(p, p["content"][:config.PART_CHARS]),
+                                 model=config.CLAUDE_LEARN_MODEL, max_tokens=3000, note="learn retry")
+            except Exception as e:
+                log.warning("learn failed %s: %s", p["cand"]["url"], e)
+                continue
+        try:
+            score = int(j.get("score", 5) or 5)
+        except (TypeError, ValueError):
+            score = 5
+        out.append((p, j.get("notes", ""), score, j.get("one_line", "")))
+    return out
+
+
+def finalize(p, notes, score, one_line):
+    a, c = p["agent"], p["cand"]
+    status = "done" if score >= 5 else "low_value"
+    item_id = _save(a, c, content=p["content"], content_method=p["method"], summary=notes,
+                    score=score, status=status, one_line=one_line)
+    if status == "done":
+        try:
+            knowledge.index_item(item_id, a["id"], c["title"], notes, p["content"])
+        except Exception as e:
+            log.warning("indexing failed: %s", e)
+        return item_id
+    return None
+
+
+# ---------- digests & knowledge ----------
+def _digest_prompt(topic, knowledge_text, learned):
     blocks = "\n\n".join(
-        f"[{i+1}] {c['title']} — {c['source']}\nالرابط: {c['url']}\nالتقييم: {score}/10\n{notes}"
-        for i, (c, notes, score) in enumerate(learned))
-    prompt = (
-        f"أنت وكيل تعلّم يتابع: {agent['name']}. هذه معرفتك المتراكمة حتى الآن:\n"
-        f"<knowledge>\n{agent['knowledge'] or '(لا شيء بعد — هذا أول يوم)'}\n</knowledge>\n\n"
-        f"وهذا ما تعلمته اليوم من مصادر جديدة:\n{blocks}\n\n"
-        f"اكتب بـ{config.SUMMARY_LANGUAGE} الملخص اليومي الذي سيصل للمستخدم على تلجرام:\n"
+        f"[{i+1}] {'🎥' if p['agent']['kind'] == 'youtube' else '📰'} {p['cand']['title']} — {p['cand']['source']}\n"
+        f"الرابط: {p['cand']['url']}\nالتقييم: {score}/10\n{notes}"
+        for i, (p, notes, score, _) in enumerate(learned))
+    return (
+        f"أنت مرشد يتابع موضوع: {topic}. هذه معرفتك المتراكمة حتى الآن:\n"
+        f"<knowledge>\n{knowledge_text or '(لا شيء بعد — هذا أول يوم)'}\n</knowledge>\n\n"
+        f"وهذا ما تعلمته اليوم من فيديوهات ومقالات جديدة:\n{blocks}\n\n"
+        f"اكتب بـ{config.SUMMARY_LANGUAGE} الملخص اليومي لهذا الموضوع، ليُقرأ على تلجرام ويُستمع إليه صوتياً:\n"
         "- ابدأ بأهم 3 إلى 5 دروس جديدة اليوم، مرتبة حسب الأهمية، كل درس في فقرة قصيرة مع رقم المصدر [n].\n"
-        "- ركّز على الجديد: إن كانت فكرة موجودة في معرفتك السابقة فلا تكررها إلا إذا أضاف اليوم جديداً أو ناقضها، وعندها قل ذلك صراحة.\n"
-        "- أضف قسماً قصيراً «للتطبيق» بخطوة عملية واحدة أو اثنتين.\n"
+        "- ركّز على الجديد: لا تكرر فكرة موجودة في معرفتك السابقة إلا إذا أضاف اليوم جديداً أو ناقضها، وعندها قل ذلك صراحة.\n"
+        "- أضف قسماً قصيراً «للتطبيق» بخطوة أو خطوتين عمليتين.\n"
         "- اختم بقائمة المصادر: [n] العنوان — الرابط.\n"
-        "نص عادي مناسب لتلجرام، يمكن استخدام الرموز التعبيرية باعتدال، دون Markdown أو جداول. لا تتجاوز 3000 حرف."
-    )
-    return llm.ask(prompt, max_tokens=3000)
+        "نص عادي دون Markdown أو جداول، والرموز التعبيرية باعتدال. لا تتجاوز 3000 حرف.")
 
 
-def update_knowledge(agent, learned):
-    today = "\n\n".join(f"- {c['title']}: {notes}" for c, notes, _ in learned)
-    prompt = (
-        f"هذه مذكرة المعرفة المتراكمة لوكيل يتعلم عن: {agent['name']}:\n"
-        f"<knowledge>\n{agent['knowledge'] or '(فارغة)'}\n</knowledge>\n\n"
-        f"وهذه ملاحظات اليوم:\n{today}\n\n"
+def _knowledge_prompt(agent, learned):
+    today = "\n\n".join(f"- {p['cand']['title']}: {notes}" for p, notes, _, _ in learned)
+    return (
+        f"هذه مذكرة المعرفة المتراكمة لوكيل يتعلم عن: {agent['topic']} ({agent['kind']}):\n"
+        f"<knowledge>\n{agent['knowledge'] or '(فارغة)'}\n</knowledge>\n\nوهذه ملاحظات اليوم:\n{today}\n\n"
         "أعد كتابة المذكرة كاملة بعد دمج الجديد: نظّمها حسب المحاور، احفظ الأفكار الجوهرية والأطر والأرقام المهمة، "
-        "سجّل الآراء المتعارضة إن وجدت، واحذف التكرار. اجعلها مكثفة ولا تتجاوز 1500 كلمة. "
-        f"اكتبها بـ{config.SUMMARY_LANGUAGE}. أعد المذكرة فقط."
-    )
-    return llm.ask(prompt, max_tokens=4000)
+        "سجّل الآراء المتعارضة إن وجدت، واحذف التكرار. مكثفة ولا تتجاوز 1500 كلمة. "
+        f"اكتبها بـ{config.SUMMARY_LANGUAGE}. أعد المذكرة فقط.")
 
 
-def run(agent):
-    """Run one agent end to end. Returns the digest text, or None if nothing new was learned."""
-    log.info("agent %s (%s) starting", agent["id"], agent["name"])
-    cands = discover(agent)
-    selected, rejected = select(agent, cands)
-    for c in rejected:  # remember rejects so they are never reconsidered
-        db.save_item(agent["id"], c["source_id"], c["url"], c["title"], c["source"],
-                     c["published_at"] if agent["kind"] == "youtube" else None, status="rejected")
+def channel_suggestions(agents):
+    out = []
+    for a in agents:
+        if a["kind"] != "youtube":
+            continue
+        followed = {c["id"] for c in a["channels"]}
+        for r in db.channel_candidates(a["id"]):
+            key = f"chan_suggested:{a['id']}:{r['channel_id']}"
+            if r["channel_id"] in followed or db.get_setting(key):
+                continue
+            db.set_setting(key, "1")
+            out.append({"agent": a, "channel_id": r["channel_id"], "title": r["title"], "n": r["n"]})
+    return out
+
+
+def run_all(agent_ids=None, use_batch=False):
+    """Run agents end to end. Returns {"digests": [{topic, digest_id, text, items}], "notes": [...],
+    "suggestions": [...], "quiet": [topics with nothing new]}."""
+    agents = db.list_agents(active_only=not agent_ids)
+    if agent_ids:
+        agents = [a for a in agents if a["id"] in agent_ids]
+    result = {"digests": [], "notes": [], "suggestions": [], "quiet": []}
+    preps = []
+    for a in agents:
+        if costs.over_budget():
+            result["notes"].append(f"⛔ توقف الوكلاء: بلغ إنفاق اليوم السقف اليومي ({costs.daily_budget():.2f}$). "
+                                   "يمكنك رفعه بالأمر /budget")
+            break
+        try:
+            preps += prepare(a)
+        except Exception as e:
+            log.exception("agent %s failed", a["id"])
+            result["notes"].append(f"⚠️ الوكيل «{a['name']}» واجه مشكلة: {str(e)[:250]}")
+        db.update_agent(a["id"], last_run=datetime.now(timezone.utc))
 
     learned = []
-    for c in selected:
-        if len(learned) >= config.ITEMS_PER_RUN:
-            break
-        pub = c["published_at"] if agent["kind"] == "youtube" else None
-        try:
-            content, method = get_content(agent, c)
-        except Exception as e:
-            log.info("skip %s: %s", c["url"], e)
-            db.save_item(agent["id"], c["source_id"], c["url"], c["title"], c["source"], pub,
-                         status="failed", error=str(e))
-            continue
-        try:
-            dup = knowledge.is_duplicate(content)
-        except Exception as e:
-            log.warning("duplicate check failed: %s", e)
-            dup = False
-        if dup:
-            log.info("duplicate content, skipped: %s", c["url"])
-            db.save_item(agent["id"], c["source_id"], c["url"], c["title"], c["source"], pub,
-                         content_method=method, status="duplicate")
-            continue
-        try:
-            notes, score, _ = learn(agent, c, content)
-        except Exception as e:
-            log.warning("learn failed %s: %s", c["url"], e)
-            continue  # not saved → may be retried next run
-        status = "done" if score >= 5 else "low_value"
-        item_id = db.save_item(agent["id"], c["source_id"], c["url"], c["title"], c["source"], pub,
-                               content=content, content_method=method, summary=notes, score=score, status=status)
-        if status == "done":
-            try:
-                knowledge.index_item(item_id, agent["id"], c["title"], notes, content)
-            except Exception as e:
-                log.warning("indexing failed: %s", e)
-            learned.append((c, notes, score))
+    for p, notes, score, line in learn_all(preps, use_batch):
+        item_id = finalize(p, notes, score, line)
+        if item_id:
+            p["item_id"] = item_id
+            learned.append((p, notes, score, line))
 
-    db.update_agent(agent["id"], last_run=datetime.now(timezone.utc))
-    if not learned:
-        log.info("agent %s: nothing new (%d candidates)", agent["id"], len(cands))
-        return None
-    digest = compose_digest(agent, learned)
+    by_topic, by_agent = defaultdict(list), defaultdict(list)
+    for entry in learned:
+        by_topic[entry[0]["agent"]["topic"]].append(entry)
+        by_agent[entry[0]["agent"]["id"]].append(entry)
+    topic_agents = defaultdict(list)
+    for a in agents:
+        topic_agents[a["topic"]].append(a)
+    result["quiet"] = [t for t in topic_agents if t not in by_topic]
+
+    reqs = []
+    for t, entries in by_topic.items():
+        know = "\n\n".join(a["knowledge"] for a in topic_agents[t] if a["knowledge"])
+        reqs.append({"id": f"d{len(reqs)}", "topic": t, "prompt": _digest_prompt(t, know, entries),
+                     "model": config.CLAUDE_MAIN_MODEL, "max_tokens": 3000})
+    kreqs = [{"id": f"k{aid}", "prompt": _knowledge_prompt(entries[0][0]["agent"], entries),
+              "model": config.CLAUDE_MAIN_MODEL, "max_tokens": 4000} for aid, entries in by_agent.items()]
+    res = llm.run_many(reqs + kreqs, use_batch, note="digest+knowledge")
+    for aid in by_agent:
+        if res.get(f"k{aid}"):
+            db.update_agent(aid, knowledge=res[f"k{aid}"])
+    for r in reqs:
+        text = res.get(r["id"])
+        if not text:
+            continue
+        entries = by_topic[r["topic"]]
+        ids = [p["item_id"] for p, *_ in entries]
+        did = db.save_digest(r["topic"], text, ids)
+        result["digests"].append({"topic": r["topic"], "digest_id": did, "text": text,
+                                  "items": [(p["item_id"], p["cand"]["title"]) for p, *_ in entries]})
     try:
-        db.update_agent(agent["id"], knowledge=update_knowledge(agent, learned))
+        result["suggestions"] = channel_suggestions(agents)
     except Exception as e:
-        log.warning("knowledge update failed: %s", e)
-    db.save_digest(agent["id"], digest)
-    return digest
+        log.warning("channel suggestions failed: %s", e)
+    return result

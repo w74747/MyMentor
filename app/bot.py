@@ -1,17 +1,20 @@
-"""Telegram bot: daily digests, agent management and Q&A over everything learned."""
+"""Telegram bot: digests per topic, 👍/👎 feedback, channel suggestions, cost reports, agent management
+and Q&A over everything learned."""
 import asyncio
 import logging
 import re
+from datetime import datetime, timedelta
 from datetime import time as dtime
 from functools import wraps
 from zoneinfo import ZoneInfo
 
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
+                          MessageHandler, filters)
 
 from . import agent as agent_mod
-from . import config, db, knowledge, llm
+from . import config, costs, db, knowledge, llm, web, youtube
 
 log = logging.getLogger(__name__)
 TZ = ZoneInfo(config.TIMEZONE)
@@ -21,25 +24,34 @@ KIND_WORDS = {"يوتيوب": "youtube", "فيديو": "youtube", "youtube": "yo
 KIND_LABEL = {"youtube": "🎥 فيديو", "articles": "📰 مقالات"}
 
 HELP = """أنا مرشدك الذكي 🤖
-لدي وكلاء يتابعون يوتيوب والمقالات يومياً في مواضيعك، ويرسلون لك ملخص ما تعلموه، ولا يكررون أي مصدر.
+وكلائي يتابعون يوتيوب والمقالات يومياً في مواضيعك، ويرسلون لك ملخصاً واحداً لكل موضوع، ولا يكررون أي مصدر.
 
-💬 للاستشارة: اكتب سؤالك مباشرة، وسأجيبك من كل ما تعلمه الوكلاء مع المصادر.
+💬 الاستشارة: اكتب سؤالك مباشرة، وسأجيبك مما تعلمه الوكلاء مع المصادر.
 /ask رقم سؤال — اسأل وكيلاً محدداً
 
-⚙️ إدارة الوكلاء:
-/agents — قائمة الوكلاء
+📱 /app — رابط تطبيق القراءة والاستماع على جوالك
+
+⚙️ الوكلاء:
+/agents — القائمة
 /add الموضوع — وكيلان جديدان (فيديو + مقالات)
 /add يوتيوب الموضوع — وكيل فيديو فقط
 /add مقالات الموضوع — وكيل مقالات فقط
-/queries رقم بحث1 | بحث2 | ... — تعديل كلمات البحث
-/feed رقم رابط — إضافة خلاصة RSS لوكيل مقالات
-/pause رقم  ·  /resume رقم  ·  /remove رقم
-/knowledge رقم — ما تعلمه الوكيل حتى الآن
+/queries رقم بحث1 | بحث2 — تعديل عبارات البحث
+/channel رقم رابط-القناة — متابعة قناة يوتيوب موثوقة
+/channels رقم — قنوات الوكيل  ·  /unchannel رقم ترتيب-القناة
+/feed رقم رابط — خلاصة RSS لوكيل مقالات
+/pause رقم · /resume رقم · /remove رقم
+/knowledge رقم — ما تعلمه الوكيل
+
+💰 التكلفة:
+/cost — تقرير الإنفاق والرصيد المتبقي
+/balance anthropic 7.5 — تسجيل رصيدك بعد الشحن
+/budget 0.6 — السقف اليومي بالدولار
 
 ⏰ التشغيل:
-/time 07:00 — وقت الملخص اليومي
-/run — تشغيل كل الوكلاء الآن
-/run رقم — تشغيل وكيل واحد الآن
+/time 07:00 — وقت وصول الملخص
+/run — تشغيل الآن (فوري، بلا خصم الدفعات)
+/run رقم — وكيل واحد الآن
 /status — الحالة"""
 
 
@@ -57,9 +69,11 @@ def split_message(text, limit=4000):
     return parts
 
 
-async def send(bot, chat_id, text):
-    for part in split_message(text):
-        await bot.send_message(chat_id=chat_id, text=part, disable_web_page_preview=True)
+async def send(bot, chat_id, text, markup=None):
+    parts = split_message(text)
+    for i, part in enumerate(parts):
+        await bot.send_message(chat_id=chat_id, text=part, disable_web_page_preview=True,
+                               reply_markup=markup if i == len(parts) - 1 else None)
 
 
 def owner_id():
@@ -71,21 +85,34 @@ def owner_only(fn):
     async def wrapper(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         oid = await asyncio.to_thread(owner_id)
         if not oid or str(update.effective_chat.id) != str(oid):
-            await update.message.reply_text("هذا البوت خاص. 🔒")
+            if update.message:
+                await update.message.reply_text("هذا البوت خاص. 🔒")
+            elif update.callback_query:
+                await update.callback_query.answer("هذا البوت خاص.")
             return
         return await fn(update, ctx)
     return wrapper
 
 
-def _agent_arg(ctx, n=0):
+def _arg_int(ctx, n=0):
     try:
         return int(ctx.args[n])
     except (IndexError, ValueError):
         return None
 
 
+def _feedback_markup(items):
+    rows = []
+    for n, (item_id, title) in enumerate(items, 1):
+        short = title[:28] + ("…" if len(title) > 28 else "")
+        rows.append([InlineKeyboardButton(f"[{n}] {short}", callback_data="noop"),
+                     InlineKeyboardButton("👍", callback_data=f"fb:{item_id}:1"),
+                     InlineKeyboardButton("👎", callback_data=f"fb:{item_id}:-1")])
+    return InlineKeyboardMarkup(rows)
+
+
 # ---------- running agents ----------
-async def run_agents(app: Application, agent_ids=None, announce=True):
+async def run_agents(app: Application, agent_ids=None, use_batch=False, send_at=None):
     chat = await asyncio.to_thread(owner_id)
     if not chat:
         log.warning("no owner yet; send /start to the bot first")
@@ -94,34 +121,59 @@ async def run_agents(app: Application, agent_ids=None, announce=True):
         await send(app.bot, chat, "⏳ الوكلاء يعملون الآن بالفعل، سأرسل النتائج عند الانتهاء.")
         return
     async with RUN_LOCK:
-        agents = await asyncio.to_thread(db.list_agents, True)
-        if agent_ids:
-            agents = [a for a in await asyncio.to_thread(db.list_agents) if a["id"] in agent_ids]
-        nothing = []
-        for a in agents:
-            try:
-                digest = await asyncio.to_thread(agent_mod.run, a)
-            except Exception as e:
-                log.exception("agent %s failed", a["id"])
-                await send(app.bot, chat, f"⚠️ الوكيل «{a['name']}» واجه مشكلة: {str(e)[:300]}")
-                continue
-            if digest:
-                await send(app.bot, chat, f"{KIND_LABEL[a['kind']]} | {a['name']}\n{'─' * 20}\n\n{digest}")
-            else:
-                nothing.append(a["name"])
-        if nothing and announce:
-            await send(app.bot, chat, "ℹ️ لم يجد هؤلاء الوكلاء محتوى جديداً ذا قيمة اليوم:\n• " + "\n• ".join(nothing))
+        try:
+            result = await asyncio.to_thread(agent_mod.run_all, agent_ids, use_batch)
+        except Exception as e:
+            log.exception("run failed")
+            await send(app.bot, chat, f"⚠️ تعذر تشغيل الوكلاء: {str(e)[:300]}")
+            return
+    if send_at:  # nightly batch run: hold the digests until the chosen morning time
+        wait = (send_at - datetime.now(TZ)).total_seconds()
+        if wait > 0:
+            await asyncio.sleep(wait)
+    link = await asyncio.to_thread(web.app_link)
+    for d in result["digests"]:
+        listen = f"\n\n🎧 استمع واقرأ في التطبيق: {config.APP_URL}/digest/{d['digest_id']}" if link else ""
+        await send(app.bot, chat, f"📚 {d['topic']}\n{'─' * 18}\n\n{d['text']}{listen}")
+        await app.bot.send_message(chat_id=chat, text="قيّم مصادر اليوم ليتعلم الوكيل ذوقك:",
+                                   reply_markup=_feedback_markup(d["items"]))
+    for s in result["suggestions"]:
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton("➕ تابِع القناة", callback_data=f"ch:add:{s['agent']['id']}:{s['channel_id']}"),
+            InlineKeyboardButton("لا، شكراً", callback_data="ch:no")]])
+        await app.bot.send_message(
+            chat_id=chat, reply_markup=kb,
+            text=f"💡 قناة «{s['title']}» قدمت {s['n']} فيديوهات عالية القيمة لوكيل «{s['agent']['name']}». "
+                 "هل تريد متابعتها مباشرة؟")
+    for note in result["notes"]:
+        await send(app.bot, chat, note)
+    if result["quiet"] and not agent_ids:
+        await send(app.bot, chat, "ℹ️ لا جديد ذا قيمة اليوم في: " + "، ".join(result["quiet"]))
 
 
-async def daily_job(ctx: ContextTypes.DEFAULT_TYPE):
-    await run_agents(ctx.application)
+def _digest_time():
+    t = db.get_setting("digest_time", config.DEFAULT_DIGEST_TIME)
+    h, m = (int(x) for x in t.split(":"))
+    return h, m
+
+
+async def nightly_job(ctx: ContextTypes.DEFAULT_TYPE):
+    h, m = await asyncio.to_thread(_digest_time)
+    now = datetime.now(TZ)
+    send_at = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    if send_at < now:
+        send_at += timedelta(days=1)
+    await run_agents(ctx.application, use_batch=config.USE_BATCH, send_at=send_at)
 
 
 def schedule_daily(app: Application, hhmm: str):
     h, m = (int(x) for x in hhmm.split(":"))
+    lead = config.BATCH_LEAD_HOURS if config.USE_BATCH else 0
+    start = (datetime(2000, 1, 1, h, m) - timedelta(hours=lead)).time()
     for job in app.job_queue.get_jobs_by_name("daily"):
         job.schedule_removal()
-    app.job_queue.run_daily(daily_job, time=dtime(h, m, tzinfo=TZ), name="daily")
+    app.job_queue.run_daily(nightly_job, time=dtime(start.hour, start.minute, tzinfo=TZ), name="daily")
+    log.info("agents start at %s, digest delivered at %s (%s)", start.strftime("%H:%M"), hhmm, config.TIMEZONE)
 
 
 # ---------- commands ----------
@@ -143,14 +195,29 @@ async def cmd_help(update: Update, ctx):
 
 
 @owner_only
+async def cmd_app(update: Update, ctx):
+    link = await asyncio.to_thread(web.app_link)
+    if not link:
+        await update.message.reply_text("التطبيق غير مفعّل بعد: يحتاج نطاقاً عاماً للخدمة في Railway.")
+        return
+    await update.message.reply_text(
+        "📱 تطبيق مرشدي\n\n"
+        f"افتح هذا الرابط في Chrome على جوالك:\n{link}\n\n"
+        "ثم من قائمة Chrome (⋮) اختر «إضافة إلى الشاشة الرئيسية» أو «تثبيت التطبيق». "
+        "سيظهر كأي تطبيق، ويحفظ مكانك في القراءة والاستماع.\n\n"
+        "🔒 الرابط خاص بك، لا تشاركه.", disable_web_page_preview=True)
+
+
+@owner_only
 async def cmd_agents(update: Update, ctx):
     agents = await asyncio.to_thread(db.list_agents)
     lines = []
     for a in agents:
         st = await asyncio.to_thread(db.agent_stats, a["id"])
         state = "✅" if a["active"] else "⏸"
+        ch = f" · {len(a['channels'])} قناة" if a["channels"] else ""
         lines.append(f"{state} {a['id']}. {KIND_LABEL[a['kind']]} — {a['name']}\n"
-                     f"    تعلّم من {st['done']} مصدراً · بحث: {', '.join(a['queries'][:3])}…")
+                     f"    تعلّم من {st['done']} مصدراً{ch} · بحث: {', '.join(a['queries'][:3])}…")
     await send(ctx.bot, update.effective_chat.id, "\n\n".join(lines) or "لا يوجد وكلاء. أضف واحداً بـ /add")
 
 
@@ -159,8 +226,7 @@ async def cmd_add(update: Update, ctx):
     if not ctx.args:
         await update.message.reply_text("اكتب الموضوع، مثال:\n/add التسويق الرقمي\n/add يوتيوب الذكاء الاصطناعي في الأعمال")
         return
-    kinds = ["youtube", "articles"]
-    words = list(ctx.args)
+    kinds, words = ["youtube", "articles"], list(ctx.args)
     if words[0].lower() in KIND_WORDS:
         kinds = [KIND_WORDS[words.pop(0).lower()]]
     topic = " ".join(words).strip()
@@ -168,22 +234,20 @@ async def cmd_add(update: Update, ctx):
         await update.message.reply_text("اكتب اسم الموضوع بعد نوع الوكيل.")
         return
     await update.message.reply_chat_action(ChatAction.TYPING)
-    prompt = (
-        f"سيتم إنشاء وكيل تعلّم يتابع يومياً المحتوى الجديد عن الموضوع: «{topic}».\n"
-        "اكتب وصفاً دقيقاً لنطاق الموضوع في سطر، و3 عبارات بحث عربية و3 إنجليزية متنوعة الزوايا "
-        "تجلب محتوى عميقاً (محاضرات، مقابلات خبراء، تحليلات) لا محتوى سطحياً.\n"
-        '{"description": "...", "queries": ["...", "..."]}'
-    )
+    prompt = (f"سيتم إنشاء وكيل تعلّم يتابع يومياً المحتوى الجديد عن الموضوع: «{topic}».\n"
+              "اكتب وصفاً دقيقاً لنطاق الموضوع في سطر، و3 عبارات بحث عربية و3 إنجليزية متنوعة الزوايا "
+              "تجلب محتوى عميقاً (محاضرات، مقابلات خبراء، تحليلات) لا محتوى سطحياً.\n"
+              '{"description": "...", "queries": ["...", "..."]}')
     try:
-        spec = await asyncio.to_thread(llm.ask_json, prompt, "", config.CLAUDE_FAST_MODEL, 800)
+        spec = await asyncio.to_thread(llm.ask_json, prompt, "", config.CLAUDE_FAST_MODEL, 800, "add agent")
     except Exception:
         spec = {"description": topic, "queries": [topic]}
     created = []
     for k in kinds:
         suffix = "فيديو" if k == "youtube" else "مقالات"
-        a = await asyncio.to_thread(db.create_agent, f"{topic} — {suffix}", k,
-                                    spec.get("description", topic), spec.get("queries", [topic]), [])
-        created.append(a)
+        created.append(await asyncio.to_thread(
+            db.create_agent, f"{topic} — {suffix}", k, spec.get("description", topic),
+            spec.get("queries", [topic]), [], "ar,en", topic))
     msg = "✅ تم إنشاء:\n" + "\n".join(f"{a['id']}. {KIND_LABEL[a['kind']]} — {a['name']}" for a in created)
     msg += f"\n\nالنطاق: {spec.get('description', topic)}\nعبارات البحث:\n• " + "\n• ".join(spec.get("queries", []))
     msg += f"\n\nلتعديل البحث: /queries {created[0]['id']} بحث1 | بحث2\nلتشغيله الآن: /run {created[0]['id']}"
@@ -192,9 +256,8 @@ async def cmd_add(update: Update, ctx):
 
 @owner_only
 async def cmd_queries(update: Update, ctx):
-    aid = _agent_arg(ctx)
-    rest = " ".join(ctx.args[1:])
-    queries = [q.strip() for q in rest.split("|") if q.strip()]
+    aid = _arg_int(ctx)
+    queries = [q.strip() for q in " ".join(ctx.args[1:]).split("|") if q.strip()]
     if not aid or not queries:
         await update.message.reply_text("مثال: /queries 3 القيادة التحويلية | transformational leadership")
         return
@@ -204,7 +267,7 @@ async def cmd_queries(update: Update, ctx):
 
 @owner_only
 async def cmd_feed(update: Update, ctx):
-    aid = _agent_arg(ctx)
+    aid = _arg_int(ctx)
     url = ctx.args[1] if len(ctx.args) > 1 else ""
     a = await asyncio.to_thread(db.get_agent, aid) if aid else None
     if not a or not url.startswith("http"):
@@ -214,8 +277,58 @@ async def cmd_feed(update: Update, ctx):
     await update.message.reply_text("✅ أضيفت الخلاصة.")
 
 
+async def _add_channel(aid, text):
+    a = await asyncio.to_thread(db.get_agent, aid)
+    if not a or a["kind"] != "youtube":
+        raise ValueError("اختر رقم وكيل فيديو، راجع /agents")
+    ch = await asyncio.to_thread(youtube.resolve_channel, text)
+    chans = [c for c in a["channels"] if c["id"] != ch["id"]] + [ch]
+    await asyncio.to_thread(db.update_agent, aid, channels=chans)
+    return ch, a
+
+
+@owner_only
+async def cmd_channel(update: Update, ctx):
+    aid = _arg_int(ctx)
+    if not aid or len(ctx.args) < 2:
+        await update.message.reply_text("مثال: /channel 1 https://www.youtube.com/@HarvardBusinessReview")
+        return
+    try:
+        ch, a = await _add_channel(aid, " ".join(ctx.args[1:]))
+    except Exception as e:
+        await update.message.reply_text(f"⚠️ {e}")
+        return
+    await update.message.reply_text(f"✅ سيتابع «{a['name']}» كل جديد من قناة «{ch['title']}» مجاناً عبر RSS.")
+
+
+@owner_only
+async def cmd_channels(update: Update, ctx):
+    aid = _arg_int(ctx)
+    a = await asyncio.to_thread(db.get_agent, aid) if aid else None
+    if not a:
+        await update.message.reply_text("مثال: /channels 1")
+        return
+    if not a["channels"]:
+        await update.message.reply_text("لا توجد قنوات متابعة لهذا الوكيل بعد. أضف بـ /channel")
+        return
+    lines = [f"{i}. {c['title']}" for i, c in enumerate(a["channels"], 1)]
+    await update.message.reply_text(f"قنوات «{a['name']}»:\n" + "\n".join(lines) + f"\n\nللإزالة: /unchannel {aid} رقم")
+
+
+@owner_only
+async def cmd_unchannel(update: Update, ctx):
+    aid, n = _arg_int(ctx), _arg_int(ctx, 1)
+    a = await asyncio.to_thread(db.get_agent, aid) if aid else None
+    if not a or not n or not (1 <= n <= len(a["channels"])):
+        await update.message.reply_text("مثال: /unchannel 1 2")
+        return
+    removed = a["channels"].pop(n - 1)
+    await asyncio.to_thread(db.update_agent, aid, channels=a["channels"])
+    await update.message.reply_text(f"🗑 أزيلت قناة «{removed['title']}».")
+
+
 async def _set_active(update, ctx, active):
-    aid = _agent_arg(ctx)
+    aid = _arg_int(ctx)
     if not aid or not await asyncio.to_thread(db.get_agent, aid):
         await update.message.reply_text("اكتب رقم الوكيل، راجع /agents")
         return
@@ -235,7 +348,7 @@ async def cmd_resume(update, ctx):
 
 @owner_only
 async def cmd_remove(update: Update, ctx):
-    aid = _agent_arg(ctx)
+    aid = _arg_int(ctx)
     a = await asyncio.to_thread(db.get_agent, aid) if aid else None
     if not a:
         await update.message.reply_text("اكتب رقم الوكيل، راجع /agents")
@@ -251,13 +364,12 @@ async def cmd_remove(update: Update, ctx):
 
 @owner_only
 async def cmd_knowledge(update: Update, ctx):
-    aid = _agent_arg(ctx)
+    aid = _arg_int(ctx)
     a = await asyncio.to_thread(db.get_agent, aid) if aid else None
     if not a:
         await update.message.reply_text("مثال: /knowledge 1")
         return
-    await send(ctx.bot, update.effective_chat.id,
-               f"🧠 معرفة «{a['name']}»:\n\n{a['knowledge'] or 'لم يتعلم شيئاً بعد.'}")
+    await send(ctx.bot, update.effective_chat.id, f"🧠 معرفة «{a['name']}»:\n\n{a['knowledge'] or 'لم يتعلم شيئاً بعد.'}")
 
 
 @owner_only
@@ -266,30 +378,67 @@ async def cmd_time(update: Update, ctx):
     if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", t):
         await update.message.reply_text("مثال: /time 07:30 (بتوقيت مسقط)")
         return
+    t = f"{int(t.split(':')[0]):02d}:{t.split(':')[1]}"
     await asyncio.to_thread(db.set_setting, "digest_time", t)
     schedule_daily(ctx.application, t)
-    await update.message.reply_text(f"⏰ سيصلك الملخص يومياً الساعة {t} بتوقيت {config.TIMEZONE}.")
+    extra = f" (يبدأ الوكلاء العمل قبلها بـ{config.BATCH_LEAD_HOURS:g} ساعات لتوفير 50% من التكلفة)" if config.USE_BATCH else ""
+    await update.message.reply_text(f"⏰ سيصلك الملخص يومياً الساعة {t} بتوقيت {config.TIMEZONE}{extra}.")
 
 
 @owner_only
 async def cmd_run(update: Update, ctx):
     ids = [int(x) for x in ctx.args if x.isdigit()] or None
-    await update.message.reply_text("🚀 بدأ الوكلاء العمل، قد يستغرق ذلك عدة دقائق. سأرسل كل ملخص فور جاهزيته.")
+    await update.message.reply_text("🚀 بدأ الوكلاء العمل، قد يستغرق ذلك عدة دقائق. سأرسل الملخصات فور جاهزيتها.")
     ctx.application.create_task(run_agents(ctx.application, ids))
 
 
 @owner_only
 async def cmd_status(update: Update, ctx):
     agents = await asyncio.to_thread(db.list_agents)
-    t = await asyncio.to_thread(db.get_setting, "digest_time", config.DEFAULT_DIGEST_TIME)
-    keys = {"Claude": bool(config.ANTHROPIC_API_KEY), "YouTube": bool(config.YOUTUBE_API_KEY),
-            "Gemini": bool(config.GEMINI_API_KEY), "TranscriptAPI": bool(config.TRANSCRIPT_API_KEY)}
-    lines = [f"⏰ الملخص اليومي: {t} ({config.TIMEZONE})",
-             f"🤖 الوكلاء: {sum(a['active'] for a in agents)} نشط من {len(agents)}",
-             "🔑 المفاتيح: " + " · ".join(f"{k} {'✅' if v else '❌'}" for k, v in keys.items()),
-             f"🧠 القراءة: {config.CLAUDE_LEARN_MODEL} · الكتابة والاستشارة: {config.CLAUDE_MAIN_MODEL}",
+    h, m = await asyncio.to_thread(_digest_time)
+    keys = {"Claude": config.ANTHROPIC_API_KEY, "YouTube": config.YOUTUBE_API_KEY, "Gemini": config.GEMINI_API_KEY,
+            "TranscriptAPI": config.TRANSCRIPT_API_KEY, "Exa": config.EXA_API_KEY, "Jina": config.JINA_API_KEY}
+    today = await asyncio.to_thread(costs.spent_today)
+    lines = [f"⏰ الملخص اليومي: {h:02d}:{m:02d} ({config.TIMEZONE})" + (" · بخصم الدفعات 50%" if config.USE_BATCH else ""),
+             f"🤖 الوكلاء: {sum(a['active'] for a in agents)} نشط من {len(agents)} · المواضيع: {len({a['topic'] for a in agents})}",
+             "🔑 " + " · ".join(f"{k} {'✅' if v else '—'}" for k, v in keys.items()),
+             f"🧠 القراءة: {config.CLAUDE_LEARN_MODEL} · الكتابة: {config.CLAUDE_MAIN_MODEL}",
+             f"💰 إنفاق اليوم: {today:.3f}$ من {costs.daily_budget():.2f}$",
+             f"📱 التطبيق: {'جاهز — /app' if config.APP_URL else 'غير مفعّل'}",
              "🏃 يعمل الآن" if RUN_LOCK.locked() else "💤 في انتظار الموعد"]
     await update.message.reply_text("\n".join(lines))
+
+
+@owner_only
+async def cmd_cost(update: Update, ctx):
+    await send(ctx.bot, update.effective_chat.id, await asyncio.to_thread(costs.report))
+
+
+@owner_only
+async def cmd_balance(update: Update, ctx):
+    prov = (ctx.args[0].lower() if ctx.args else "")
+    try:
+        amount = float(ctx.args[1])
+    except (IndexError, ValueError):
+        amount = None
+    if prov not in costs.PROVIDERS or amount is None:
+        await update.message.reply_text(
+            "سجّل رصيدك الحالي بعد كل شحن، وسأطرح منه ما يُستهلك:\n"
+            "/balance anthropic 7.5\n/balance transcriptapi 100   (بالأرصدة)\n/balance exa 10\n/balance gemini 5")
+        return
+    await asyncio.to_thread(costs.set_balance, prov, amount)
+    await update.message.reply_text(f"✅ سُجّل رصيد {costs.PROVIDERS[prov]}: {amount:g}")
+
+
+@owner_only
+async def cmd_budget(update: Update, ctx):
+    try:
+        v = float(ctx.args[0])
+    except (IndexError, ValueError):
+        await update.message.reply_text(f"السقف الحالي: {costs.daily_budget():.2f}$ يومياً. للتغيير: /budget 0.6  (0 = بلا سقف)")
+        return
+    await asyncio.to_thread(db.set_setting, "daily_budget", v)
+    await update.message.reply_text(f"✅ السقف اليومي الآن {v:.2f}$." if v > 0 else "✅ أُلغي السقف اليومي.")
 
 
 async def _answer(update: Update, ctx, question, agent_id=None):
@@ -304,7 +453,7 @@ async def _answer(update: Update, ctx, question, agent_id=None):
 
 @owner_only
 async def cmd_ask(update: Update, ctx):
-    aid = _agent_arg(ctx)
+    aid = _arg_int(ctx)
     question = " ".join(ctx.args[1:])
     if not aid or not question:
         await update.message.reply_text("مثال: /ask 5 ما أهم أخطاء القادة الجدد؟")
@@ -317,20 +466,53 @@ async def on_text(update: Update, ctx):
     await _answer(update, ctx, update.message.text)
 
 
+@owner_only
+async def on_button(update: Update, ctx):
+    qr = update.callback_query
+    data = qr.data or ""
+    if data.startswith("fb:"):
+        _, item_id, v = data.split(":")
+        await asyncio.to_thread(db.set_feedback, int(item_id), int(v))
+        await qr.answer("شكراً، سيتعلم الوكيل من تقييمك 👍" if v == "1" else "فهمت، سيتجنب ما يشبهه 👎")
+        rows = []
+        for row in qr.message.reply_markup.inline_keyboard:
+            if row[1].callback_data.split(":")[1] == item_id:
+                row = [row[0], InlineKeyboardButton("✅👍" if v == "1" else "👍", callback_data=f"fb:{item_id}:1"),
+                       InlineKeyboardButton("✅👎" if v == "-1" else "👎", callback_data=f"fb:{item_id}:-1")]
+            rows.append(row)
+        try:
+            await qr.edit_message_reply_markup(InlineKeyboardMarkup(rows))
+        except Exception:
+            pass
+    elif data.startswith("ch:add:"):
+        _, _, aid, cid = data.split(":", 3)
+        try:
+            ch, a = await _add_channel(int(aid), cid)
+            await qr.edit_message_text(f"✅ صار «{a['name']}» يتابع قناة «{ch['title']}».")
+        except Exception as e:
+            await qr.answer(f"تعذر: {e}"[:190], show_alert=True)
+    elif data == "ch:no":
+        await qr.edit_message_text("حسناً، لن أقترحها مجدداً.")
+    else:
+        await qr.answer()
+
+
 # ---------- app ----------
-async def post_init(app: Application):
-    t = await asyncio.to_thread(db.get_setting, "digest_time", config.DEFAULT_DIGEST_TIME)
-    schedule_daily(app, t)
-    log.info("daily digest scheduled at %s %s", t, config.TIMEZONE)
-
-
 def build_app():
-    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).post_init(post_init).build()
+    app = Application.builder().token(config.TELEGRAM_BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", cmd_start))
-    for name, fn in [("help", cmd_help), ("agents", cmd_agents), ("add", cmd_add),
-                     ("queries", cmd_queries), ("feed", cmd_feed), ("pause", cmd_pause),
+    for name, fn in [("help", cmd_help), ("app", cmd_app), ("agents", cmd_agents), ("add", cmd_add),
+                     ("queries", cmd_queries), ("feed", cmd_feed), ("channel", cmd_channel),
+                     ("channels", cmd_channels), ("unchannel", cmd_unchannel), ("pause", cmd_pause),
                      ("resume", cmd_resume), ("remove", cmd_remove), ("knowledge", cmd_knowledge),
-                     ("time", cmd_time), ("run", cmd_run), ("status", cmd_status), ("ask", cmd_ask)]:
+                     ("time", cmd_time), ("run", cmd_run), ("status", cmd_status), ("ask", cmd_ask),
+                     ("cost", cmd_cost), ("balance", cmd_balance), ("budget", cmd_budget)]:
         app.add_handler(CommandHandler(name, fn))
+    app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     return app
+
+
+async def start_scheduler(app: Application):
+    t = await asyncio.to_thread(db.get_setting, "digest_time", config.DEFAULT_DIGEST_TIME)
+    schedule_daily(app, t)

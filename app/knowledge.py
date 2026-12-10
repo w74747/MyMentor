@@ -3,7 +3,7 @@ import logging
 
 import numpy as np
 
-from . import config, db, llm
+from . import config, costs, db, llm
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,7 @@ def embed(texts, task="RETRIEVAL_DOCUMENT"):
                 config=types.EmbedContentConfig(task_type=task, output_dimensionality=config.EMBED_DIM),
             )
             out.extend([list(e.values) for e in res.embeddings])
+            costs.record_embeddings(sum(len(t) for t in batch))
         except Exception as e:
             log.warning("embedding failed: %s", e)
             out.extend([None] * len(batch))
@@ -95,11 +96,11 @@ def answer(question, agent_id=None):
         return "لم أتعلم شيئاً بعد في هذا المجال. انتظر أول ملخص يومي، أو شغّل الوكلاء الآن بالأمر /run"
     system = (
         "أنت مستشار شخصي (مرشد) تجيب من قاعدة معرفة بناها وكلاء يشاهدون فيديوهات ويقرؤون مقالات يومياً "
-        "في الاقتصاد والأعمال والإدارة والقيادة وتطوير الذات. أجب بالعربية، بوضوح وعملية. "
+        "في مواضيع يختارها المستخدم. أجب بالعربية، بوضوح وعملية. "
         "اعتمد على المقتطفات والمعرفة المتراكمة المرفقة، واذكر أرقام المصادر [n] بعد المعلومات المأخوذة منها. "
         "إذا لم تكف المعرفة المتوفرة للإجابة فقل ذلك بصراحة، ويمكنك إضافة رأيك العام مع توضيح أنه خارج ما تعلمه الوكلاء. "
         "اكتب نصاً عادياً لتلجرام دون Markdown معقد (لا جداول ولا عناوين #)."
     )
     prompt = (f"المعرفة المتراكمة لدى الوكلاء:\n{notes}\n\nمقتطفات من المصادر:\n{ctx}\n\n"
               f"السؤال: {question}\n\nفي نهاية الإجابة أضف سطر 'المصادر:' بروابط المصادر التي استخدمتها فقط.")
-    return llm.ask(prompt, system=system, max_tokens=3000)
+    return llm.ask(prompt, system=system, max_tokens=3000, note="Q&A")

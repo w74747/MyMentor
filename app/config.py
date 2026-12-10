@@ -21,6 +21,22 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")     # video fallback + emb
 # --- Optional ---
 TRANSCRIPT_API_KEY = os.environ.get("TRANSCRIPT_API_KEY", "")  # transcriptapi.com (avoids YouTube cloud-IP blocks)
 OWNER_CHAT_ID = os.environ.get("OWNER_CHAT_ID", "")            # lock the bot to one Telegram chat
+EXA_API_KEY = os.environ.get("EXA_API_KEY", "")                # exa.ai: better article discovery (+ full text)
+JINA_API_KEY = os.environ.get("JINA_API_KEY", "")              # jina.ai Reader: works without a key (20 req/min)
+GEMINI_PAID = os.environ.get("GEMINI_PAID", "true").lower() != "false"  # "false" if your Gemini key is free tier
+
+# --- Budget & batch ---
+DAILY_BUDGET_USD = float(os.environ.get("DAILY_BUDGET_USD", "0.6"))
+USE_BATCH = os.environ.get("USE_BATCH", "true").lower() != "false"   # 50% off Claude for the nightly run
+BATCH_LEAD_HOURS = float(os.environ.get("BATCH_LEAD_HOURS", "3"))    # start this long before digest time
+BATCH_TIMEOUT_MIN = int(os.environ.get("BATCH_TIMEOUT_MIN", "150"))
+
+# --- App (PWA) ---
+PORT = int(os.environ.get("PORT", "8080"))
+APP_URL = os.environ.get("APP_URL", "") or (
+    f"https://{os.environ['RAILWAY_PUBLIC_DOMAIN']}" if os.environ.get("RAILWAY_PUBLIC_DOMAIN") else "")
+TTS_MODEL = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts")
+TTS_VOICE = os.environ.get("TTS_VOICE", "Charon")
 
 # --- Models ---
 # Sonnet writes what you read (digest, knowledge notes, answers): short inputs, quality matters.

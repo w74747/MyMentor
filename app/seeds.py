@@ -39,5 +39,5 @@ def seed(db):
     if db.agent_count() > 0:
         return
     for t in TOPICS:
-        db.create_agent(f"{t['name']} — فيديو", "youtube", t["description"], t["queries"], [])
-        db.create_agent(f"{t['name']} — مقالات", "articles", t["description"], t["queries"], t["feeds"])
+        db.create_agent(f"{t['name']} — فيديو", "youtube", t["description"], t["queries"], [], "ar,en", t["name"])
+        db.create_agent(f"{t['name']} — مقالات", "articles", t["description"], t["queries"], t["feeds"], "ar,en", t["name"])

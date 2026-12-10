@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f3d3e">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" href="/static/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<title>مرشدي</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f6f4ef; --card:#ffffff; --ink:#1d2324; --muted:#6b7375; --line:#e6e2d9;
+  --brand:#0f3d3e; --accent:#d9822b; --soft:#e9efe9; --shadow:0 1px 2px rgba(0,0,0,.05),0 6px 18px rgba(0,0,0,.05);
+}
+@media (prefers-color-scheme: dark){
+  :root{--bg:#121516;--card:#1b2021;--ink:#eef1f0;--muted:#9aa4a5;--line:#2a3032;--brand:#7cc4b8;--soft:#1f2a29;--shadow:none}
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans Arabic",system-ui,sans-serif}
+body{padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+a{color:inherit}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+.top{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px);
+  padding:calc(10px + env(safe-area-inset-top)) 16px 8px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:20px}
+.brand img{width:30px;height:30px;border-radius:8px}
+.tabs{display:flex;gap:6px;margin-top:10px}
+.tab{flex:1;padding:9px 0;border-radius:12px;background:var(--card);border:1px solid var(--line);font-weight:600;font-size:14px}
+.tab.on{background:var(--brand);color:var(--bg);border-color:var(--brand)}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:10px 0 2px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{white-space:nowrap;padding:5px 12px;border-radius:99px;border:1px solid var(--line);font-size:13px;color:var(--muted);background:var(--card)}
+.chip.on{color:var(--brand);border-color:var(--brand);background:var(--soft)}
+.list{padding:6px 12px;display:flex;flex-direction:column;gap:10px}
+.card{display:flex;gap:12px;background:var(--card);border-radius:16px;padding:10px;box-shadow:var(--shadow);border:1px solid var(--line);position:relative;text-decoration:none}
+.thumb{width:84px;height:84px;flex:none;border-radius:12px;overflow:hidden;background:linear-gradient(135deg,var(--brand),#2c6e63);display:grid;place-items:center;font-size:30px}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.cbody{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}
+.ctitle{font-weight:700;font-size:15.5px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cline{font-size:13.5px;color:var(--muted);line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.meta{font-size:12px;color:var(--muted);display:flex;gap:8px;align-items:center;margin-top:auto}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--accent);position:absolute;top:12px;left:12px}
+.pbar{height:3px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:4px}
+.pbar i{display:block;height:100%;background:var(--accent)}
+.empty{text-align:center;color:var(--muted);padding:60px 24px;line-height:1.9}
+.more{margin:8px auto 20px;display:block;color:var(--brand);font-weight:600}
+
+/* reader page */
+.reader{max-width:720px;margin:0 auto}
+.rbar{position:sticky;top:0;z-index:6;display:flex;align-items:center;justify-content:space-between;
+  padding:calc(8px + env(safe-area-inset-top)) 12px 8px;background:color-mix(in srgb,var(--bg) 90%,transparent);backdrop-filter:blur(10px)}
+.iconbtn{width:42px;height:42px;border-radius:50%;display:grid;place-items:center;background:var(--card);border:1px solid var(--line)}
+.playbtn{display:flex;align-items:center;gap:8px;padding:9px 16px;border-radius:99px;background:var(--brand);color:var(--bg);font-weight:700}
+.playbtn svg{width:18px;height:18px}
+.hero{position:relative;margin:4px 12px 0;border-radius:20px;overflow:hidden;aspect-ratio:16/9;background:linear-gradient(135deg,var(--brand),#2c6e63);display:grid;place-items:center;font-size:56px}
+.hero img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.hero .shade{position:absolute;inset:0;background:linear-gradient(to top,rgba(0,0,0,.55),rgba(0,0,0,0) 55%);opacity:0;transition:opacity .4s}
+.hero.playing .shade,.hero.ready .shade{opacity:1}
+.wave{position:absolute;left:12px;right:12px;bottom:30px;height:56px;display:flex;align-items:flex-end;gap:2px;opacity:0;transition:opacity .4s;cursor:pointer;direction:ltr}
+.hero.ready .wave{opacity:1}
+.wave i{flex:1;border-radius:2px;background:rgba(255,255,255,.38);min-height:3px}
+.wave i.on{background:rgba(255,255,255,.92)}
+.times{position:absolute;left:14px;right:14px;bottom:8px;display:flex;justify-content:space-between;color:#fff;font-size:12.5px;opacity:0;transition:opacity .4s;direction:ltr;font-variant-numeric:tabular-nums;text-shadow:0 1px 2px rgba(0,0,0,.5)}
+.hero.ready .times{opacity:1}
+.ctrl{display:flex;justify-content:center;gap:10px;margin:12px 0 0}
+.ctrl button{padding:6px 14px;border-radius:99px;border:1px solid var(--line);background:var(--card);font-size:13px}
+.rbody{padding:16px 20px 24px}
+.rtitle{font-size:22px;font-weight:700;line-height:1.5;margin:6px 0 8px}
+.rsrc{font-size:13px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.rsrc a{color:var(--brand);font-weight:600;text-decoration:none}
+.quote{border-right:3px solid var(--accent);padding:4px 12px;margin:14px 0;color:var(--muted);font-size:15px;line-height:1.8}
+.text{font-size:17px;line-height:2;white-space:normal}
+.text p{margin:0 0 12px}
+.text ul{margin:0 0 12px;padding-right:20px}
+.text li{margin-bottom:6px}
+.text sup{color:var(--brand);font-size:11px}
+.fb{display:flex;gap:10px;justify-content:center;margin:24px 0 8px}
+.fb button{padding:8px 18px;border-radius:99px;border:1px solid var(--line);background:var(--card);font-size:20px}
+.fb button.on{border-color:var(--brand);background:var(--soft)}
+.linked{margin-top:18px}
+.linked h3{font-size:15px;color:var(--muted);margin:0 0 8px}
+.status{font-size:13px;color:var(--muted);text-align:center;margin-top:8px;min-height:18px}
+
+/* mini player */
+.mini{position:fixed;left:10px;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:9;display:none;align-items:center;gap:10px;
+  background:var(--brand);color:var(--bg);border-radius:16px;padding:8px 10px;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.mini.on{display:flex}
+.mini img{width:42px;height:42px;border-radius:10px;object-fit:cover;background:rgba(255,255,255,.15)}
+.mini .mt{flex:1;min-width:0;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mini .mp{height:3px;background:rgba(255,255,255,.25);border-radius:3px;margin-top:5px;overflow:hidden}
+.mini .mp i{display:block;height:100%;background:#fff}
+.mini button{width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.15);display:grid;place-items:center}
+.mini svg{width:18px;height:18px;fill:currentColor}
+.spin{width:16px;height:16px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:s 1s linear infinite;display:inline-block}
+@keyframes s{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="mini" id="mini">
+  <img id="miniImg" alt="">
+  <div style="flex:1;min-width:0" id="miniOpen"><div class="mt" id="miniTitle"></div><div class="mp"><i id="miniBar"></i></div></div>
+  <button id="miniBtn" aria-label="تشغيل/إيقاف"></button>
+</div>
+<audio id="audio" preload="metadata"></audio>
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const ICON = {
+  play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>',
+  back: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg>',
+};
+const KIND = {youtube: '🎥', articles: '📰'};
+
+// ---------- token ----------
+const url = new URL(location.href);
+if (url.searchParams.get('t')) {
+  localStorage.setItem('token', url.searchParams.get('t'));
+  url.searchParams.delete('t');
+  history.replaceState(null, '', url.pathname + url.search);
+}
+const TOKEN = localStorage.getItem('token') || '';
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {'X-Token': TOKEN, 'Content-Type': 'application/json', ...(opts.headers || {})}});
+  if (r.status === 401) throw new Error('auth');
+  if (!r.ok) { let e = {}; try { e = await r.json(); } catch {} throw new Error(e.error || r.status); }
+  return r.json();
+}
+const esc = s => (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = s => { s = Math.max(0, Math.round(s || 0)); const m = Math.floor(s / 60), x = s % 60; return `${m}:${String(x).padStart(2, '0')}`; };
+function ago(iso) {
+  const d = (Date.now() - new Date(iso)) / 1000;
+  if (d < 3600) return 'قبل ' + Math.max(1, Math.round(d / 60)) + ' د';
+  if (d < 86400) return 'قبل ' + Math.round(d / 3600) + ' س';
+  if (d < 86400 * 7) return 'قبل ' + Math.round(d / 86400) + ' يوم';
+  return new Date(iso).toLocaleDateString('ar', {day: 'numeric', month: 'short'});
+}
+function richText(t) {
+  const lines = esc(t).split(/\n/);
+  let html = '', list = false;
+  for (let line of lines) {
+    line = line.trim();
+    line = line.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\[(\d+)\]/g, '<sup>[$1]</sup>')
+               .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">رابط</a>');
+    const m = line.match(/^(?:[•\-–*]|\d+[.)])\s+(.*)/);
+    if (m) { if (!list) { html += '<ul>'; list = true; } html += `<li>${m[1]}</li>`; continue; }
+    if (list) { html += '</ul>'; list = false; }
+    if (line) html += `<p>${line}</p>`;
+  }
+  return html + (list ? '</ul>' : '');
+}
+const thumb = (img, kind) => img ? `<img src="${esc(img)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode('${KIND[kind] || '📘'}'))">` : (KIND[kind] || '📘');
+
+// ---------- player (one global audio element: keeps playing while you browse) ----------
+const audio = $('#audio');
+const P = {cur: null, lastSave: 0};   // cur = {kind,id,title,image,duration,peaks}
+function saveProgress(force) {
+  if (!P.cur) return;
+  const now = Date.now();
+  if (!force && now - P.lastSave < 5000) return;
+  P.lastSave = now;
+  const body = {kind: P.cur.kind, id: P.cur.id, position: audio.currentTime, duration: audio.duration || P.cur.duration,
+                scroll: P.cur.scroll || 0, done: audio.duration && audio.currentTime > audio.duration - 3};
+  localStorage.setItem(`pos:${P.cur.kind}:${P.cur.id}`, JSON.stringify(body));
+  fetch('/api/progress?t=' + encodeURIComponent(TOKEN), {method: 'POST', keepalive: true, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).catch(() => {});
+}
+function load(meta, startAt) {
+  if (P.cur && P.cur.kind === meta.kind && P.cur.id === meta.id) return;
+  saveProgress(true);
+  P.cur = meta;
+  audio.src = `/api/audio/${meta.kind}/${meta.id}.mp3?t=${encodeURIComponent(TOKEN)}`;
+  audio.currentTime = 0;
+  audio.addEventListener('loadedmetadata', () => { if (startAt && startAt < audio.duration - 2) audio.currentTime = startAt; }, {once: true});
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({title: meta.title, artist: 'مرشدي', artwork: meta.image ? [{src: meta.image, sizes: '480x360'}] : [{src: '/static/icon-512.png', sizes: '512x512'}]});
+  }
+}
+if ('mediaSession' in navigator) {
+  navigator.mediaSession.setActionHandler('play', () => audio.play());
+  navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+  navigator.mediaSession.setActionHandler('seekbackward', () => audio.currentTime -= 15);
+  navigator.mediaSession.setActionHandler('seekforward', () => audio.currentTime += 15);
+}
+audio.addEventListener('timeupdate', () => { saveProgress(false); paintPlayer(); });
+audio.addEventListener('pause', () => { saveProgress(true); paintPlayer(); });
+audio.addEventListener('play', paintPlayer);
+audio.addEventListener('ended', () => { saveProgress(true); paintPlayer(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveProgress(true); });
+window.addEventListener('pagehide', () => saveProgress(true));
+
+function paintPlayer() {
+  const on = P.cur && audio.src;
+  const mini = $('#mini');
+  const onPage = page.kind && P.cur && page.kind === P.cur.kind && page.id === P.cur.id;
+  mini.classList.toggle('on', !!on && !onPage);
+  if (on) {
+    $('#miniTitle').textContent = P.cur.title;
+    $('#miniImg').src = P.cur.image || '/static/icon-192.png';
+    $('#miniBar').style.width = (audio.duration ? 100 * audio.currentTime / audio.duration : 0) + '%';
+    $('#miniBtn').innerHTML = audio.paused ? ICON.play : ICON.pause;
+  }
+  if (onPage) paintHero();
+}
+$('#miniBtn').onclick = () => audio.paused ? audio.play() : audio.pause();
+$('#miniOpen').onclick = () => P.cur && go(`/${P.cur.kind}/${P.cur.id}`);
+
+// ---------- router ----------
+const page = {};
+function go(path) { history.pushState(null, '', path); route(); }
+window.addEventListener('popstate', route);
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[data-go]');
+  if (a) { e.preventDefault(); go(a.getAttribute('href')); }
+});
+function route() {
+  if (page.kind) { saveScroll(); }
+  const m = location.pathname.match(/^\/(item|digest)\/(\d+)/);
+  if (m) openReader(m[1], +m[2]); else showFeed();
+}
+
+// ---------- feed ----------
+const F = {tab: localStorage.getItem('tab') || 'items', topic: '', items: [], topics: [], done: false};
+async function showFeed(more) {
+  page.kind = null; page.id = null; paintPlayer();
+  if (!TOKEN) { $('#app').innerHTML = `<div class="empty">🔒<br>افتح التطبيق من الرابط الذي يرسله لك البوت بالأمر <b>/app</b></div>`; return; }
+  if (!more) { F.items = []; F.done = false; }
+  const before = more && F.items.length ? `&before=${F.items[F.items.length - 1].id}` : '';
+  let data;
+  try { data = await api(`/api/feed?kind=${F.tab}${F.topic ? '&topic=' + encodeURIComponent(F.topic) : ''}${before}`); }
+  catch (e) { $('#app').innerHTML = `<div class="empty">${e.message === 'auth' ? '🔒 الرابط غير صالح. اطلب رابطاً جديداً من البوت بالأمر /app' : 'تعذر التحميل. تحقق من الاتصال.'}</div>`; return; }
+  F.items = F.items.concat(data.items); F.topics = data.topics; F.done = data.items.length < 30;
+  renderFeed();
+  if (!more && F.scroll) { window.scrollTo(0, F.scroll); F.scroll = 0; }
+}
+function renderFeed() {
+  const cards = F.items.map(x => F.tab === 'digests' ? digestCard(x) : itemCard(x)).join('');
+  $('#app').innerHTML = `
+  <div class="top">
+    <div class="brand"><img src="/static/icon-192.png" alt="">مرشدي</div>
+    <div class="tabs">
+      <button class="tab ${F.tab === 'items' ? 'on' : ''}" data-tab="items">المصادر</button>
+      <button class="tab ${F.tab === 'digests' ? 'on' : ''}" data-tab="digests">الملخصات اليومية</button>
+    </div>
+    <div class="chips">${['', ...F.topics].map(t => `<button class="chip ${F.topic === t ? 'on' : ''}" data-topic="${esc(t)}">${t ? esc(t) : 'الكل'}</button>`).join('')}</div>
+  </div>
+  <div class="list">${cards || '<div class="empty">لا يوجد شيء بعد.<br>سيظهر هنا ما يتعلمه الوكلاء، الأحدث أولاً.</div>'}</div>
+  ${F.done ? '' : '<button class="more" id="more">عرض المزيد</button>'}`;
+  document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { F.tab = b.dataset.tab; localStorage.setItem('tab', F.tab); showFeed(); });
+  document.querySelectorAll('[data-topic]').forEach(b => b.onclick = () => { F.topic = b.dataset.topic; showFeed(); });
+  const more = $('#more'); if (more) more.onclick = () => showFeed(true);
+}
+function bar(x) { return x.position && x.duration && !x.done ? `<div class="pbar"><i style="width:${100 * x.position / x.duration}%"></i></div>` : ''; }
+function itemCard(x) {
+  return `<a class="card" data-go href="/item/${x.id}" onclick="F.scroll=scrollY">
+    ${x.opened ? '' : '<span class="dot" title="جديد"></span>'}
+    <div class="thumb">${thumb(x.image, x.kind)}</div>
+    <div class="cbody">
+      <div class="ctitle">${esc(x.title)}</div>
+      <div class="cline">${esc(x.line)}</div>
+      <div class="meta"><span>${KIND[x.kind] || ''}</span><span>${esc(x.topic)}</span><span>· ${ago(x.created_at)}</span>${x.done ? '<span>· ✓ استمعت</span>' : ''}</div>
+      ${bar(x)}
+    </div></a>`;
+}
+function digestCard(x) {
+  const preview = (x.preview || '').replace(/\s+/g, ' ');
+  return `<a class="card" data-go href="/digest/${x.id}" onclick="F.scroll=scrollY">
+    ${x.opened ? '' : '<span class="dot"></span>'}
+    <div class="thumb">🗞️</div>
+    <div class="cbody">
+      <div class="ctitle">ملخص ${esc(x.topic)}</div>
+      <div class="cline">${esc(preview)}</div>
+      <div class="meta"><span>${x.count} مصادر</span><span>· ${ago(x.created_at)}</span>${x.done ? '<span>· ✓ استمعت</span>' : ''}</div>
+      ${bar(x)}
+    </div></a>`;
+}
+
+// ---------- reader ----------
+async function openReader(kind, id) {
+  page.kind = kind; page.id = id; page.data = null;
+  $('#app').innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  let d;
+  try { d = await api(`/api/${kind}/${id}`); } catch { $('#app').innerHTML = '<div class="empty">تعذر فتح الصفحة.</div>'; return; }
+  page.data = d;
+  const local = JSON.parse(localStorage.getItem(`pos:${kind}:${id}`) || 'null');
+  const prog = local && local.position > (d.progress.position || 0) ? local : d.progress;
+  page.resume = prog.done ? 0 : (prog.position || 0);
+  $('#app').innerHTML = `
+  <div class="reader">
+    <div class="rbar">
+      <button class="iconbtn" onclick="history.length > 1 ? history.back() : go('/')" aria-label="رجوع">${ICON.back}</button>
+      <button class="playbtn" id="play">${ICON.play}<span id="playTxt">استمع</span></button>
+    </div>
+    <div class="hero" id="hero">
+      ${d.image ? `<img src="${esc(d.image)}" referrerpolicy="no-referrer" onerror="this.remove()">` : (kind === 'digest' ? '🗞️' : KIND[d.kind] || '📘')}
+      <div class="shade"></div>
+      <div class="wave" id="wave"></div>
+      <div class="times"><span id="tNow"></span><span id="tLeft"></span></div>
+    </div>
+    <div class="status" id="status"></div>
+    <div class="ctrl" id="ctrl" style="display:none">
+      <button data-skip="-15">‎−15 ث</button><button id="rate">1×</button><button data-skip="15">‎+15 ث</button>
+    </div>
+    <div class="rbody">
+      <h1 class="rtitle">${esc(d.title)}</h1>
+      <div class="rsrc">${d.kind ? `<span>${KIND[d.kind] || ''} ${esc(d.source || '')}</span>` : ''}<span>${esc(d.topic || '')}</span>
+        ${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">فتح المصدر ↗</a>` : ''}</div>
+      ${d.line ? `<div class="quote">${esc(d.line)}</div>` : ''}
+      <div class="text">${richText(d.text)}</div>
+      ${d.items ? `<div class="linked"><h3>المصادر</h3><div class="list" style="padding:0">${d.items.map(i => `<a class="card" data-go href="/item/${i.id}"><div class="thumb" style="width:56px;height:56px;font-size:22px">${thumb(i.image, i.kind)}</div><div class="cbody"><div class="ctitle" style="font-size:14px">${esc(i.title)}</div></div></a>`).join('')}</div></div>` : ''}
+      ${kind === 'item' ? `<div class="fb"><button data-fb="1" class="${d.feedback === 1 ? 'on' : ''}">👍</button><button data-fb="-1" class="${d.feedback === -1 ? 'on' : ''}">👎</button></div>` : ''}
+    </div>
+  </div>`;
+  if (d.audio) setupWave(d.audio);
+  $('#play').onclick = togglePlay;
+  document.querySelectorAll('[data-skip]').forEach(b => b.onclick = () => audio.currentTime += +b.dataset.skip);
+  $('#rate').onclick = () => { const r = [1, 1.25, 1.5, 1.75, 2]; audio.playbackRate = r[(r.indexOf(audio.playbackRate) + 1) % r.length]; $('#rate').textContent = audio.playbackRate + '×'; localStorage.setItem('rate', audio.playbackRate); };
+  document.querySelectorAll('[data-fb]').forEach(b => b.onclick = async () => {
+    const v = b.classList.contains('on') ? 0 : +b.dataset.fb;
+    document.querySelectorAll('[data-fb]').forEach(x => x.classList.toggle('on', +x.dataset.fb === v));
+    api('/api/feedback', {method: 'POST', body: JSON.stringify({id, value: v})}).catch(() => {});
+  });
+  // mark opened + restore reading position
+  api('/api/progress', {method: 'POST', body: JSON.stringify({kind, id, position: prog.position || 0, duration: prog.duration || 0, scroll: prog.scroll || 0})}).catch(() => {});
+  const sc = prog.scroll || 0;
+  if (sc > 0) requestAnimationFrame(() => window.scrollTo(0, sc * (document.body.scrollHeight - innerHeight)));
+  if (prog.position > 5 && !prog.done) $('#playTxt').textContent = 'أكمل من ' + fmt(prog.position);
+  paintPlayer();
+}
+function saveScroll() {
+  const h = document.body.scrollHeight - innerHeight;
+  const frac = h > 0 ? scrollY / h : 0;
+  if (P.cur && P.cur.kind === page.kind && P.cur.id === page.id) P.cur.scroll = frac;
+  const pos = P.cur && P.cur.kind === page.kind && P.cur.id === page.id ? audio.currentTime : (page.resume || 0);
+  if (page.kind && page.data) api('/api/progress', {method: 'POST', body: JSON.stringify({kind: page.kind, id: page.id, position: pos, duration: page.data.audio ? page.data.audio.duration : 0, scroll: frac})}).catch(() => {});
+}
+let scrollTimer;
+window.addEventListener('scroll', () => { if (!page.kind) return; clearTimeout(scrollTimer); scrollTimer = setTimeout(saveScroll, 1200); });
+
+function setupWave(a) {
+  page.data.audio = a;
+  $('#wave').innerHTML = a.peaks.map(p => `<i style="height:${Math.max(6, p * 100)}%"></i>`).join('');
+  $('#hero').classList.add('ready');
+  $('#ctrl').style.display = 'flex';
+  $('#wave').onclick = e => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const f = (e.clientX - r.left) / r.width;
+    ensureLoaded(); audio.currentTime = f * (audio.duration || a.duration);
+  };
+  paintHero();
+}
+function ensureLoaded() {
+  const d = page.data;
+  load({kind: page.kind, id: page.id, title: d.title, image: d.image, duration: d.audio.duration}, page.resume);
+  audio.playbackRate = +(localStorage.getItem('rate') || 1);
+  $('#rate').textContent = audio.playbackRate + '×';
+}
+async function togglePlay() {
+  const d = page.data;
+  if (!d.audio) {
+    $('#play').disabled = true;
+    $('#playTxt').innerHTML = '<span class="spin"></span>';
+    $('#status').textContent = 'جاري تجهيز الصوت لأول مرة… قد يستغرق دقيقة';
+    try { setupWave(await api(`/api/audio/${page.kind}/${page.id}`, {method: 'POST'})); $('#status').textContent = ''; }
+    catch (e) { $('#status').textContent = 'تعذر تجهيز الصوت: ' + e.message; $('#playTxt').textContent = 'استمع'; $('#play').disabled = false; return; }
+    $('#play').disabled = false;
+  }
+  const mine = P.cur && P.cur.kind === page.kind && P.cur.id === page.id;
+  if (!mine) ensureLoaded();
+  if (audio.paused) audio.play(); else audio.pause();
+}
+function paintHero() {
+  const d = page.data; if (!d || !d.audio) return;
+  const mine = P.cur && P.cur.kind === page.kind && P.cur.id === page.id;
+  const dur = (mine && audio.duration) || d.audio.duration;
+  const now = mine ? audio.currentTime : (page.resume || 0);
+  const bars = $('#wave').children, on = Math.round(bars.length * now / dur);
+  for (let i = 0; i < bars.length; i++) bars[i].classList.toggle('on', i < on);
+  $('#tNow').textContent = fmt(now);
+  $('#tLeft').textContent = '−' + fmt(dur - now) + ' · ' + fmt(dur);
+  const playing = mine && !audio.paused;
+  $('#hero').classList.toggle('playing', playing);
+  $('#play').innerHTML = (playing ? ICON.pause : ICON.play) + `<span id="playTxt">${playing ? 'إيقاف' : (now > 5 ? 'أكمل' : 'استمع')}</span>`;
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+route();
+</script>
+</body>
+</html>
