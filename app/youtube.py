@@ -127,7 +127,14 @@ def get_content(video):
             return t, "youtube-transcript"
     except Exception as e:
         errors.append(f"direct: {type(e).__name__}")
-    if config.GEMINI_API_KEY:
+    from . import db
+    if not config.GEMINI_API_KEY:
+        pass
+    elif video.get("minutes", 0) > config.GEMINI_MAX_MINUTES:
+        errors.append(f"gemini skipped: longer than {config.GEMINI_MAX_MINUTES} min")
+    elif db.gemini_uses_today() >= config.GEMINI_DAILY_LIMIT:
+        errors.append("gemini skipped: daily limit reached")
+    else:
         try:
             t = _gemini_watch(video["url"])
             if len(t) > 500:

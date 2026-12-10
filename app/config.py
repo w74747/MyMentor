@@ -23,7 +23,10 @@ TRANSCRIPT_API_KEY = os.environ.get("TRANSCRIPT_API_KEY", "")  # transcriptapi.c
 OWNER_CHAT_ID = os.environ.get("OWNER_CHAT_ID", "")            # lock the bot to one Telegram chat
 
 # --- Models ---
+# Sonnet writes what you read (digest, knowledge notes, answers): short inputs, quality matters.
 CLAUDE_MAIN_MODEL = os.environ.get("CLAUDE_MAIN_MODEL", "claude-sonnet-5-5")
+# Haiku does the heavy reading (full transcripts/articles) and screening: ~20x cheaper.
+CLAUDE_LEARN_MODEL = os.environ.get("CLAUDE_LEARN_MODEL", "claude-haiku-5-5")
 CLAUDE_FAST_MODEL = os.environ.get("CLAUDE_FAST_MODEL", "claude-haiku-5-5")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 GEMINI_EMBED_MODEL = os.environ.get("GEMINI_EMBED_MODEL", "gemini-embedding-001")
@@ -37,5 +40,12 @@ LOOKBACK_DAYS = _int("LOOKBACK_DAYS", 14)                      # how far back to
 MIN_VIDEO_MINUTES = _int("MIN_VIDEO_MINUTES", 8)
 MAX_VIDEO_MINUTES = _int("MAX_VIDEO_MINUTES", 120)
 MIN_ARTICLE_CHARS = _int("MIN_ARTICLE_CHARS", 1500)
-WEB_SEARCHES_PER_RUN = _int("WEB_SEARCHES_PER_RUN", 3)
+WEB_SEARCHES_PER_RUN = _int("WEB_SEARCHES_PER_RUN", 2)
+# Haiku is priced higher above 100k prompt tokens: keep the full text under that
+MAX_CONTENT_CHARS = _int("MAX_CONTENT_CHARS", 200_000)
+# Gemini watching is the costly fallback: only for videos up to this length, and a daily cap
+GEMINI_MAX_MINUTES = _int("GEMINI_MAX_MINUTES", 60)
+GEMINI_DAILY_LIMIT = _int("GEMINI_DAILY_LIMIT", 4)
+MAX_ATTEMPTS = _int("MAX_ATTEMPTS", 3)          # retries for sources that failed to load
+DUPLICATE_SIMILARITY = float(os.environ.get("DUPLICATE_SIMILARITY", "0.93"))
 SUMMARY_LANGUAGE = os.environ.get("SUMMARY_LANGUAGE", "العربية")

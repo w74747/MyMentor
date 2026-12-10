@@ -65,6 +65,23 @@ def retrieve(question, agent_id=None, k=12):
     return [rows[i] | {"score": float(sims[i])} for i in top]
 
 
+def is_duplicate(content):
+    """True when this content is (almost) the same as something already learned,
+    e.g. a clip cut from a lecture already watched, or an article republished elsewhere.
+    Costs one cheap embedding call instead of a full read."""
+    probe = " ".join(content.split())[:2500]
+    rows = db.all_chunks()
+    if not rows or not probe:
+        return False
+    v = embed([probe])[0]
+    if v is None:
+        return False
+    mat = np.array([r["embedding"] for r in rows], dtype=np.float32)
+    q = np.array(v, dtype=np.float32)
+    sims = mat @ q / (np.linalg.norm(mat, axis=1) * np.linalg.norm(q) + 1e-9)
+    return float(sims.max()) >= config.DUPLICATE_SIMILARITY
+
+
 def answer(question, agent_id=None):
     agents = [db.get_agent(agent_id)] if agent_id else db.list_agents()
     notes = "\n\n".join(f"### {a['name']} ({a['kind']})\n{a['knowledge'] or '—'}" for a in agents if a)

@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS items (
     UNIQUE (agent_id, source_id)
 );
 CREATE INDEX IF NOT EXISTS items_agent_idx ON items(agent_id, created_at DESC);
+ALTER TABLE items ADD COLUMN IF NOT EXISTS attempts INT NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS items_source_idx ON items(source_id);
 CREATE TABLE IF NOT EXISTS chunks (
     id SERIAL PRIMARY KEY,
     item_id INT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -138,16 +140,29 @@ def agent_count():
 
 
 # ---------- items ----------
-def seen_source_ids(agent_id, source_ids):
-    """Return the subset of source_ids this agent has already handled (any status)."""
+def seen_source_ids(agent_id, source_ids, max_attempts=3):
+    """Return the source_ids that must not be processed again by this agent:
+    - learned (or judged low value / duplicate) by ANY agent → never read twice;
+    - rejected by this agent;
+    - failed for this agent max_attempts times (earlier failures are retried)."""
     if not source_ids:
         return set()
     with conn() as c:
         rows = c.execute(
-            "SELECT source_id FROM items WHERE agent_id=%s AND source_id = ANY(%s)",
-            (agent_id, list(source_ids)),
+            """SELECT source_id FROM items WHERE source_id = ANY(%s) AND (
+                   status IN ('done', 'low_value', 'duplicate')
+                   OR (agent_id = %s AND status = 'rejected')
+                   OR (agent_id = %s AND status = 'failed' AND attempts >= %s))""",
+            (list(source_ids), agent_id, agent_id, max_attempts),
         ).fetchall()
     return {r["source_id"] for r in rows}
+
+
+def gemini_uses_today():
+    with conn() as c:
+        return c.execute(
+            "SELECT count(*) AS n FROM items WHERE content_method='gemini' "
+            "AND created_at > now() - interval '24 hours'").fetchone()["n"]
 
 
 def save_item(agent_id, source_id, url, title="", author="", published_at=None,
@@ -155,15 +170,17 @@ def save_item(agent_id, source_id, url, title="", author="", published_at=None,
     with conn() as c:
         return c.execute(
             """INSERT INTO items(agent_id, source_id, url, title, author, published_at, content,
-                                 content_method, summary, score, status, error)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                                 content_method, summary, score, status, error, attempts)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                ON CONFLICT (agent_id, source_id) DO UPDATE SET
                  content=EXCLUDED.content, content_method=EXCLUDED.content_method,
                  summary=EXCLUDED.summary, score=EXCLUDED.score,
-                 status=EXCLUDED.status, error=EXCLUDED.error
+                 status=EXCLUDED.status, error=EXCLUDED.error,
+                 attempts=items.attempts + %s, created_at=now()
                RETURNING id""",
             (agent_id, source_id, url, title[:500], author[:300], published_at, content,
-             content_method, summary, score, status, error[:1000]),
+             content_method, summary, score, status, error[:1000],
+             1 if status == "failed" else 0, 1 if status == "failed" else 0),
         ).fetchone()["id"]
 
 

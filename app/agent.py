@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from . import articles, config, db, knowledge, llm, youtube
 
 log = logging.getLogger(__name__)
-MAX_CONTENT_CHARS = 150_000
 
 
 def _langs(agent):
@@ -30,7 +29,7 @@ def discover(agent):
             seen.add(sid)
             cands.append({"source_id": sid, "url": a["url"], "title": a["title"], "source": a["source"],
                           "published_at": a["published_at"], "extra": "", "snippet": a["snippet"], "raw": a})
-    already = db.seen_source_ids(agent["id"], [c["source_id"] for c in cands])
+    already = db.seen_source_ids(agent["id"], [c["source_id"] for c in cands], config.MAX_ATTEMPTS)
     return [c for c in cands if c["source_id"] not in already]
 
 
@@ -80,7 +79,7 @@ def learn(agent, cand, content):
     prompt = (
         f"أنت وكيل تعلّم متخصص في: {agent['name']} — {agent['description']}.\n"
         f"هذا المحتوى الكامل لـ{kind} بعنوان «{cand['title']}» من {cand['source']}:\n\n"
-        f"<content>\n{content[:MAX_CONTENT_CHARS]}\n</content>\n\n"
+        f"<content>\n{content[:config.MAX_CONTENT_CHARS]}\n</content>\n\n"
         f"اكتب بـ{config.SUMMARY_LANGUAGE} ملاحظات تعلّم دقيقة (لا ملخصاً عاماً):\n"
         "- الفكرة المحورية في جملتين.\n"
         "- أهم الأفكار والأطر والنماذج، مع الأرقام والأمثلة المحددة إن وجدت.\n"
@@ -89,7 +88,7 @@ def learn(agent, cand, content):
         "ثم قيّم القيمة المعرفية الفعلية من 1 إلى 10 (10 = عميق ومفيد جداً، 1 = سطحي أو تسويقي).\n"
         'الصيغة: {"notes": "نص الملاحظات", "score": رقم, "one_line": "سطر واحد يلخص أهم درس"}'
     )
-    res = llm.ask_json(prompt, max_tokens=3000)
+    res = llm.ask_json(prompt, model=config.CLAUDE_LEARN_MODEL, max_tokens=3000)
     return res.get("notes", ""), int(res.get("score", 5) or 5), res.get("one_line", "")
 
 
@@ -144,6 +143,16 @@ def run(agent):
             log.info("skip %s: %s", c["url"], e)
             db.save_item(agent["id"], c["source_id"], c["url"], c["title"], c["source"], pub,
                          status="failed", error=str(e))
+            continue
+        try:
+            dup = knowledge.is_duplicate(content)
+        except Exception as e:
+            log.warning("duplicate check failed: %s", e)
+            dup = False
+        if dup:
+            log.info("duplicate content, skipped: %s", c["url"])
+            db.save_item(agent["id"], c["source_id"], c["url"], c["title"], c["source"], pub,
+                         content_method=method, status="duplicate")
             continue
         try:
             notes, score, _ = learn(agent, c, content)

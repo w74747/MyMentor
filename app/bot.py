@@ -287,6 +287,7 @@ async def cmd_status(update: Update, ctx):
     lines = [f"⏰ الملخص اليومي: {t} ({config.TIMEZONE})",
              f"🤖 الوكلاء: {sum(a['active'] for a in agents)} نشط من {len(agents)}",
              "🔑 المفاتيح: " + " · ".join(f"{k} {'✅' if v else '❌'}" for k, v in keys.items()),
+             f"🧠 القراءة: {config.CLAUDE_LEARN_MODEL} · الكتابة والاستشارة: {config.CLAUDE_MAIN_MODEL}",
              "🏃 يعمل الآن" if RUN_LOCK.locked() else "💤 في انتظار الموعد"]
     await update.message.reply_text("\n".join(lines))
 
