@@ -1,0 +1,88 @@
+"""Knowledge base: chunk + embed everything the agents learn, then answer questions from it."""
+import logging
+
+import numpy as np
+
+from . import config, db, llm
+
+log = logging.getLogger(__name__)
+
+
+def chunk_text(text, size=2500, overlap=250):
+    text = " ".join(text.split())
+    if len(text) <= size:
+        return [text] if text else []
+    out, i = [], 0
+    while i < len(text):
+        end = min(len(text), i + size)
+        cut = text.rfind(". ", i + size // 2, end)
+        if end < len(text) and cut != -1:
+            end = cut + 1
+        out.append(text[i:end].strip())
+        if end >= len(text):
+            break
+        i = max(end - overlap, i + 1)
+    return out
+
+
+def embed(texts, task="RETRIEVAL_DOCUMENT"):
+    """Return a list of embeddings (or [None]*n when Gemini isn't configured)."""
+    if not config.GEMINI_API_KEY or not texts:
+        return [None] * len(texts)
+    from google import genai
+    from google.genai import types
+    g = genai.Client(api_key=config.GEMINI_API_KEY)
+    out = []
+    for i in range(0, len(texts), 50):
+        batch = texts[i:i + 50]
+        try:
+            res = g.models.embed_content(
+                model=config.GEMINI_EMBED_MODEL, contents=batch,
+                config=types.EmbedContentConfig(task_type=task, output_dimensionality=config.EMBED_DIM),
+            )
+            out.extend([list(e.values) for e in res.embeddings])
+        except Exception as e:
+            log.warning("embedding failed: %s", e)
+            out.extend([None] * len(batch))
+    return out
+
+
+def index_item(item_id, agent_id, title, summary, content):
+    chunks = [f"{title}\n{summary}"] + [f"{title}\n{c}" for c in chunk_text(content)]
+    vectors = embed(chunks)
+    db.save_chunks(item_id, agent_id, chunks, vectors)
+
+
+def retrieve(question, agent_id=None, k=12):
+    rows = db.all_chunks(agent_id)
+    qv = embed([question], task="RETRIEVAL_QUERY")[0]
+    if not rows or qv is None:
+        return []
+    mat = np.array([r["embedding"] for r in rows], dtype=np.float32)
+    q = np.array(qv, dtype=np.float32)
+    sims = mat @ q / (np.linalg.norm(mat, axis=1) * np.linalg.norm(q) + 1e-9)
+    top = np.argsort(-sims)[:k]
+    return [rows[i] | {"score": float(sims[i])} for i in top]
+
+
+def answer(question, agent_id=None):
+    agents = [db.get_agent(agent_id)] if agent_id else db.list_agents()
+    notes = "\n\n".join(f"### {a['name']} ({a['kind']})\n{a['knowledge'] or '—'}" for a in agents if a)
+    hits = retrieve(question, agent_id)
+    if hits:
+        ctx = "\n\n".join(f"[{i+1}] {h['title']} — {h['url']}\n{h['text']}" for i, h in enumerate(hits))
+    else:  # no embeddings available: fall back to recent summaries
+        items = db.recent_items(agent_id, limit=30)
+        ctx = "\n\n".join(f"[{i+1}] {it['title']} — {it['url']}\n{it['summary']}" for i, it in enumerate(items))
+    if not ctx.strip() and not notes.strip("—\n "):
+        return "لم أتعلم شيئاً بعد في هذا المجال. انتظر أول ملخص يومي، أو شغّل الوكلاء الآن بالأمر /run"
+    system = (
+        "أنت مستشار شخصي (مرشد) تجيب من قاعدة معرفة بناها وكلاء يشاهدون فيديوهات ويقرؤون مقالات يومياً "
+        "في الاقتصاد والأعمال والإدارة والقيادة وتطوير الذات. أجب بالعربية، بوضوح وعملية. "
+        "اعتمد على المقتطفات والمعرفة المتراكمة المرفقة، واذكر أرقام المصادر [n] بعد المعلومات المأخوذة منها. "
+        "إذا لم تكف المعرفة المتوفرة للإجابة فقل ذلك بصراحة، ويمكنك إضافة رأيك العام مع توضيح أنه خارج ما تعلمه الوكلاء. "
+        "اكتب نصاً عادياً لتلجرام دون Markdown معقد (لا جداول ولا عناوين #)."
+    )
+    prompt = (f"المعرفة المتراكمة لدى الوكلاء:\n{notes}\n\nمقتطفات من المصادر:\n{ctx}\n\n"
+              f"السؤال: {question}\n\nفي نهاية الإجابة أضف سطر 'المصادر:' بروابط المصادر التي استخدمتها فقط.")
+    return llm.ask(prompt, system=system, max_tokens=3000)
