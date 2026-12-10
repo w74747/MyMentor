@@ -5,6 +5,7 @@ videos) → drop duplicates. Then, for all agents together: read & take notes (H
 per topic and update each agent's knowledge notes (Sonnet). The nightly run sends the Claude work
 through the Batch API (50% cheaper)."""
 import logging
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -159,14 +160,29 @@ def _learn_prompt(p, content, from_parts=False):
         f"أنت وكيل تعلّم متخصص في: {a['topic']} — {a['description']}.\n"
         f"هذا المحتوى الكامل لـ{kind} بعنوان «{c['title']}» من {c['source']}:\n\n"
         f"<content>\n{content}\n</content>\n\n"
-        f"اكتب بـ{config.SUMMARY_LANGUAGE} ملاحظات تعلّم دقيقة (لا ملخصاً عاماً)، بفقرات قصيرة ونقاط تبدأ بـ «•»:\n"
+        "أجب بهذا الشكل بالضبط، بثلاثة أقسام:\n"
+        "SCORE: رقم من 1 إلى 10 للقيمة المعرفية الفعلية (10 = عميق ومفيد جداً، 1 = سطحي أو تسويقي)\n"
+        "LINE: سطر واحد جذاب أقل من 25 كلمة يلخص أهم درس، ليظهر تحت العنوان\n"
+        "NOTES:\n"
+        f"ملاحظات تعلّم دقيقة بـ{config.SUMMARY_LANGUAGE} (لا ملخصاً عاماً)، بفقرات قصيرة ونقاط تبدأ بـ «•»، "
+        "في حدود 350 إلى 600 كلمة:\n"
         "- الفكرة المحورية في جملتين.\n"
         "- أهم الأفكار والأطر والنماذج، مع الأرقام والأمثلة المحددة إن وجدت.\n"
         "- الدروس العملية القابلة للتطبيق.\n"
-        "- أي رأي مخالف للشائع أو تحفظ يستحق الانتباه.\n"
-        "ثم قيّم القيمة المعرفية الفعلية من 1 إلى 10 (10 = عميق ومفيد جداً، 1 = سطحي أو تسويقي)، "
-        "واكتب سطراً واحداً جذاباً (أقل من 25 كلمة) يلخص أهم درس، ليظهر تحت العنوان.\n"
-        'الصيغة: {"notes": "نص الملاحظات", "score": رقم, "one_line": "السطر"}')
+        "- أي رأي مخالف للشائع أو تحفظ يستحق الانتباه.")
+
+
+def parse_learned(text):
+    """Read SCORE / LINE / NOTES. Tolerates a cut-off reply: score and line come first."""
+    if not text:
+        return None
+    m = re.search(r"SCORE\s*[:：]\s*(\d+)", text)
+    line = re.search(r"LINE\s*[:：]\s*(.+)", text)
+    notes = re.split(r"NOTES\s*[:：]\s*", text, maxsplit=1)
+    if not m or len(notes) < 2 or len(notes[1].strip()) < 50:
+        return None
+    return {"score": max(1, min(10, int(m.group(1)))), "one_line": line.group(1).strip() if line else "",
+            "notes": notes[1].strip()}
 
 
 def learn_all(preps, use_batch=False):
@@ -175,8 +191,7 @@ def learn_all(preps, use_batch=False):
     for i, p in enumerate(preps):
         parts = _split_parts(p["content"], config.PART_CHARS)
         if len(parts) == 1:
-            stage1.append({"id": f"l{i}", "prompt": _learn_prompt(p, p["content"]), "json": True,
-                           "model": config.CLAUDE_LEARN_MODEL, "max_tokens": 3000})
+            stage1.append({"id": f"l{i}", "prompt": _learn_prompt(p, p["content"]), "model": config.CLAUDE_LEARN_MODEL, "max_tokens": 4000})
         else:
             multipart[i] = len(parts)
             c = p["cand"]
@@ -191,28 +206,21 @@ def learn_all(preps, use_batch=False):
     stage2 = []
     for i, n in multipart.items():
         notes = "\n\n".join(f"— الجزء {k} —\n{res.get(f'p{i}_{k}', '')}" for k in range(1, n + 1))
-        stage2.append({"id": f"l{i}", "prompt": _learn_prompt(preps[i], notes, True), "json": True,
-                       "model": config.CLAUDE_LEARN_MODEL, "max_tokens": 3000})
+        stage2.append({"id": f"l{i}", "prompt": _learn_prompt(preps[i], notes, True), "model": config.CLAUDE_LEARN_MODEL, "max_tokens": 4000})
     res.update(llm.run_many(stage2, use_batch, note="learn merge"))
     out = []
     for i, p in enumerate(preps):
-        text = res.get(f"l{i}")
-        try:
-            j = llm.parse_json(text) if text else None
-        except Exception:
-            j = None
+        j = parse_learned(res.get(f"l{i}"))
         if j is None:
+            log.warning("unreadable notes for %s: %r", p["cand"]["url"], (res.get(f"l{i}") or "")[:200])
             try:
-                j = llm.ask_json(_learn_prompt(p, p["content"][:config.PART_CHARS]),
-                                 model=config.CLAUDE_LEARN_MODEL, max_tokens=3000, note="learn retry")
+                j = parse_learned(llm.ask(_learn_prompt(p, p["content"][:config.PART_CHARS]),
+                                          model=config.CLAUDE_LEARN_MODEL, max_tokens=4000, note="learn retry"))
             except Exception as e:
                 log.warning("learn failed %s: %s", p["cand"]["url"], e)
-                continue
-        try:
-            score = int(j.get("score", 5) or 5)
-        except (TypeError, ValueError):
-            score = 5
-        out.append((p, j.get("notes", ""), score, j.get("one_line", "")))
+        if j is None:
+            continue
+        out.append((p, j["notes"], j["score"], j["one_line"]))
     return out
 
 
