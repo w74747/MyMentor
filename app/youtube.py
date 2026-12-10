@@ -92,20 +92,22 @@ def _gemini_watch(url):
     from google.genai import types
     g = genai.Client(api_key=config.GEMINI_API_KEY)
     prompt = (
-        "Watch this entire video. Produce a complete, faithful, detailed account of EVERYTHING "
-        "that is said, in the original spoken language, in order, as close to a full transcript "
-        "as possible. Where important information appears on screen (slides, charts, lists, numbers), "
-        "add it in [ON SCREEN: ...] notes at the point it appears. Do not summarize or skip parts."
+        "Listen to the audio of this entire video from start to finish; ignore the visuals. "
+        "Write exhaustive, faithful notes of everything that is said, in the original spoken language "
+        "and in order: every idea, argument, framework, story, example, number, name, book and "
+        "recommendation, and who said it if there are several speakers. Cover the whole video evenly, "
+        "including the end. This is not a summary: keep all substance, drop only filler and ads."
     )
     resp = g.models.generate_content(
         model=config.GEMINI_MODEL,
         contents=types.Content(parts=[
-            types.Part(file_data=types.FileData(file_uri=url)),
+            types.Part(file_data=types.FileData(file_uri=url),
+                       video_metadata=types.VideoMetadata(fps=config.GEMINI_FPS)),
             types.Part(text=prompt),
         ]),
         config=types.GenerateContentConfig(
             media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW,
-            max_output_tokens=60000,
+            max_output_tokens=24000,
         ),
     )
     return (resp.text or "").strip()

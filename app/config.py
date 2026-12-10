@@ -38,13 +38,17 @@ DEFAULT_DIGEST_TIME = os.environ.get("DIGEST_TIME", "07:00")   # HH:MM local tim
 ITEMS_PER_RUN = _int("ITEMS_PER_RUN", 4)                       # new videos/articles per agent per day
 LOOKBACK_DAYS = _int("LOOKBACK_DAYS", 14)                      # how far back to search for "new" content
 MIN_VIDEO_MINUTES = _int("MIN_VIDEO_MINUTES", 8)
-MAX_VIDEO_MINUTES = _int("MAX_VIDEO_MINUTES", 120)
+MAX_VIDEO_MINUTES = _int("MAX_VIDEO_MINUTES", 240)
 MIN_ARTICLE_CHARS = _int("MIN_ARTICLE_CHARS", 1500)
 WEB_SEARCHES_PER_RUN = _int("WEB_SEARCHES_PER_RUN", 2)
 # Haiku is priced higher above 100k prompt tokens: keep the full text under that
-MAX_CONTENT_CHARS = _int("MAX_CONTENT_CHARS", 200_000)
-# Gemini watching is the costly fallback: only for videos up to this length, and a daily cap
-GEMINI_MAX_MINUTES = _int("GEMINI_MAX_MINUTES", 60)
+# (long transcripts are read in parts of this size, then the notes are merged)
+PART_CHARS = _int("PART_CHARS", 120_000)
+MAX_CONTENT_CHARS = _int("MAX_CONTENT_CHARS", 600_000)
+# Gemini is the fallback when no transcript exists. It LISTENS to the audio:
+# frames are sampled almost never (1 per GEMINI_FPS⁻¹ s), which makes it ~3x cheaper.
+GEMINI_FPS = float(os.environ.get("GEMINI_FPS", "0.05"))
+GEMINI_MAX_MINUTES = _int("GEMINI_MAX_MINUTES", 180)
 GEMINI_DAILY_LIMIT = _int("GEMINI_DAILY_LIMIT", 4)
 MAX_ATTEMPTS = _int("MAX_ATTEMPTS", 3)          # retries for sources that failed to load
 DUPLICATE_SIMILARITY = float(os.environ.get("DUPLICATE_SIMILARITY", "0.93"))

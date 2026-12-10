@@ -74,12 +74,41 @@ def get_content(agent, cand):
     return text, "article"
 
 
+def _split_parts(text, size):
+    if len(text) <= size:
+        return [text]
+    parts, i = [], 0
+    while i < len(text):
+        end = min(len(text), i + size)
+        cut = text.rfind(" ", i + size // 2, end) if end < len(text) else end
+        end = cut if cut > i else end
+        parts.append(text[i:end])
+        i = end
+    return parts
+
+
 def learn(agent, cand, content):
+    """Read the full content. Long content (e.g. a 2–3 hour podcast) is read in parts
+    so nothing is cut and each call stays in Haiku's cheaper price band."""
     kind = "فيديو" if agent["kind"] == "youtube" else "مقال"
+    content = content[:config.MAX_CONTENT_CHARS]
+    parts = _split_parts(content, config.PART_CHARS)
+    if len(parts) > 1:
+        part_notes = []
+        for n, part in enumerate(parts, 1):
+            p = (
+                f"هذا الجزء {n} من {len(parts)} من {kind} بعنوان «{cand['title']}» من {cand['source']}، "
+                f"ضمن متابعة موضوع: {agent['name']}.\n<content>\n{part}\n</content>\n\n"
+                f"اكتب بـ{config.SUMMARY_LANGUAGE} ملاحظات تفصيلية بكل الأفكار والأطر والأمثلة والأرقام "
+                "والدروس العملية الواردة في هذا الجزء. ملاحظات فقط، دون مقدمة."
+            )
+            part_notes.append(f"— الجزء {n} —\n" + llm.ask(p, model=config.CLAUDE_LEARN_MODEL, max_tokens=3000))
+        content = "\n\n".join(part_notes)
+        kind = f"{kind} (ملاحظات تفصيلية مأخوذة من كامل محتواه على أجزاء)"
     prompt = (
         f"أنت وكيل تعلّم متخصص في: {agent['name']} — {agent['description']}.\n"
         f"هذا المحتوى الكامل لـ{kind} بعنوان «{cand['title']}» من {cand['source']}:\n\n"
-        f"<content>\n{content[:config.MAX_CONTENT_CHARS]}\n</content>\n\n"
+        f"<content>\n{content}\n</content>\n\n"
         f"اكتب بـ{config.SUMMARY_LANGUAGE} ملاحظات تعلّم دقيقة (لا ملخصاً عاماً):\n"
         "- الفكرة المحورية في جملتين.\n"
         "- أهم الأفكار والأطر والنماذج، مع الأرقام والأمثلة المحددة إن وجدت.\n"
