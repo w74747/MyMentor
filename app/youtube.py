@@ -147,7 +147,7 @@ def _transcript_direct(video_id):
 def _gemini_listen(url):
     from google import genai
     from google.genai import types
-    g = genai.Client(api_key=config.GEMINI_API_KEY)
+    g = genai.Client(api_key=config.GEMINI_API_KEY, http_options=types.HttpOptions(timeout=600000))
     prompt = (
         "Listen to the audio of this entire video from start to finish; ignore the visuals. "
         "Write exhaustive, faithful notes of everything that is said, in the original spoken language "

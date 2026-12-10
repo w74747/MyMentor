@@ -31,7 +31,7 @@ def embed(texts, task="RETRIEVAL_DOCUMENT"):
         return [None] * len(texts)
     from google import genai
     from google.genai import types
-    g = genai.Client(api_key=config.GEMINI_API_KEY)
+    g = genai.Client(api_key=config.GEMINI_API_KEY, http_options=types.HttpOptions(timeout=180000))
     out = []
     for i in range(0, len(texts), 50):
         batch = texts[i:i + 50]
@@ -49,6 +49,7 @@ def embed(texts, task="RETRIEVAL_DOCUMENT"):
 
 
 def index_item(item_id, agent_id, title, summary, content):
+    log.info("indexing item %s", item_id)
     chunks = [f"{title}\n{summary}"] + [f"{title}\n{c}" for c in chunk_text(content)]
     vectors = embed(chunks)
     db.save_chunks(item_id, agent_id, chunks, vectors)

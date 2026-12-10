@@ -19,6 +19,16 @@ BLOCKED = ["youtube.com", "facebook.com", "instagram.com", "tiktok.com", "x.com"
            "twitter.com", "amazon.com", "pinterest.com", "linkedin.com"]
 
 
+# Hard paywalls: their pages can't be read in full, so they are never candidates
+PAYWALLED = ["economist.com", "ft.com", "wsj.com", "bloomberg.com", "nytimes.com", "barrons.com",
+             "theinformation.com", "washingtonpost.com", "businessinsider.com", "foreignaffairs.com"]
+
+
+def paywalled(url):
+    host = urlparse(url).netloc.lower().removeprefix("www.")
+    return any(host == d or host.endswith("." + d) for d in PAYWALLED)
+
+
 def normalize_url(url):
     p = urlparse(url)
     return urlunparse((p.scheme, p.netloc.lower().removeprefix("www."), p.path.rstrip("/"), "", "", ""))
@@ -72,7 +82,7 @@ def from_exa(agent):
             r = httpx.post("https://api.exa.ai/search", timeout=60,
                            headers={"x-api-key": config.EXA_API_KEY, "Content-Type": "application/json"},
                            json={"query": f"{q} — in-depth analysis", "type": "auto", "numResults": 10,
-                                 "startPublishedDate": after, "excludeDomains": BLOCKED,
+                                 "startPublishedDate": after, "excludeDomains": BLOCKED + PAYWALLED,
                                  "contents": {"text": {"maxCharacters": 60000}}})
             r.raise_for_status()
             costs.record_units("exa", 1, costs.EXA_SEARCH_USD, "search")
@@ -94,7 +104,7 @@ def from_web_search(agent):
         f"Use these search angles: {', '.join(_rotating(agent['queries'], 3))}.\n"
         f"Search in these languages: {langs}. Prefer articles from the last {config.LOOKBACK_DAYS} days "
         f"from reputable sources (business schools, research firms, respected publications).")
-    results = llm.web_search_urls(prompt, max_uses=config.WEB_SEARCHES_PER_RUN, blocked_domains=BLOCKED)
+    results = llm.web_search_urls(prompt, max_uses=config.WEB_SEARCHES_PER_RUN, blocked_domains=BLOCKED + PAYWALLED)
     return [_cand(r["url"], r["title"]) for r in results]
 
 

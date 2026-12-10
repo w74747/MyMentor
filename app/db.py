@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS agents (
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS topic TEXT NOT NULL DEFAULT '';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS channels JSONB NOT NULL DEFAULT '[]';
 UPDATE agents SET topic = split_part(name, ' — ', 1) WHERE topic = '';
+UPDATE agents SET feeds = '["https://www.imf.org/en/Blogs/rss", "https://www.brookings.edu/topic/economics/feed/"]'
+  WHERE feeds::text LIKE '%economist.com%';
 
 CREATE TABLE IF NOT EXISTS items (
     id SERIAL PRIMARY KEY,

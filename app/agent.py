@@ -35,6 +35,8 @@ def discover(agent):
         cands, seen = [], set()
         followed = {urlparse(f).netloc.removeprefix("www.").removeprefix("feeds.") for f in agent["feeds"]}
         for a in articles.discover(agent):
+            if articles.paywalled(a["url"]):
+                continue
             sid = articles.source_id(a["url"])
             if sid in seen:
                 continue
@@ -69,9 +71,10 @@ def select(agent, cands):
         "من مصادر موثوقة أو خبراء حقيقيين، يقدم أفكاراً أو أطراً أو بيانات قابلة للتطبيق. "
         "وارفض بوضوح ما هو: عناوين مبالغ فيها، تسويق أو بيع دورات، محتوى سطحي أو مكرر، "
         "أخبار عابرة بلا تحليل، أو خارج الموضوع. لا تضع في أي من القائمتين ما هو مقبول لكنه أقل أولوية.\n"
-        'الصيغة: {"selected": [أرقام], "rejected": [أرقام]}')
+        'أجب بكائن JSON واحد فقط بهذه الصيغة، والأرقام هي أرقام العناصر في القائمة: '
+        '{"selected": [3, 0, 7], "rejected": [1, 5]}')
     try:
-        res = llm.ask_json(prompt, model=config.CLAUDE_FAST_MODEL, max_tokens=800, note="select")
+        res = llm.ask_json(prompt, model=config.CLAUDE_FAST_MODEL, max_tokens=2000, note="select")
         pick = lambda key: [cands[i] for i in res.get(key, []) if isinstance(i, int) and 0 <= i < len(cands)]
         return pick("selected"), pick("rejected")
     except Exception as e:
@@ -183,6 +186,7 @@ def learn_all(preps, use_batch=False):
                     f"ضمن متابعة موضوع: {p['agent']['topic']}.\n<content>\n{part}\n</content>\n\n"
                     f"اكتب بـ{config.SUMMARY_LANGUAGE} ملاحظات تفصيلية بكل الأفكار والأطر والأمثلة والأرقام "
                     "والدروس العملية الواردة في هذا الجزء. ملاحظات فقط، دون مقدمة.")})
+    log.info("learning: %d sources, %d requests (batch=%s)", len(preps), len(stage1), use_batch)
     res = llm.run_many(stage1, use_batch, note="learn")
     stage2 = []
     for i, n in multipart.items():
@@ -290,6 +294,7 @@ def run_all(agent_ids=None, use_batch=False):
         db.update_agent(a["id"], last_run=datetime.now(timezone.utc))
 
     learned = []
+    log.info("prepared %d sources from %d agents", len(preps), len(agents))
     for p, notes, score, line in learn_all(preps, use_batch):
         item_id = finalize(p, notes, score, line)
         if item_id:
@@ -312,6 +317,7 @@ def run_all(agent_ids=None, use_batch=False):
                      "model": config.CLAUDE_MAIN_MODEL, "max_tokens": 3000})
     kreqs = [{"id": f"k{aid}", "prompt": _knowledge_prompt(entries[0][0]["agent"], entries),
               "model": config.CLAUDE_MAIN_MODEL, "max_tokens": 4000} for aid, entries in by_agent.items()]
+    log.info("learned %d sources; writing %d digests", len(learned), len(reqs))
     res = llm.run_many(reqs + kreqs, use_batch, note="digest+knowledge")
     for aid in by_agent:
         if res.get(f"k{aid}"):
@@ -325,6 +331,7 @@ def run_all(agent_ids=None, use_batch=False):
         did = db.save_digest(r["topic"], text, ids)
         result["digests"].append({"topic": r["topic"], "digest_id": did, "text": text,
                                   "items": [(p["item_id"], p["cand"]["title"]) for p, *_ in entries]})
+    log.info("run finished: %d digests", len(result["digests"]))
     try:
         result["suggestions"] = channel_suggestions(agents)
     except Exception as e:

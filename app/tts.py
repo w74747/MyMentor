@@ -54,7 +54,7 @@ def _pcm_from(data):
 def _speak(chunk):
     from google import genai
     from google.genai import types
-    g = genai.Client(api_key=config.GEMINI_API_KEY)
+    g = genai.Client(api_key=config.GEMINI_API_KEY, http_options=types.HttpOptions(timeout=180000))
     try:
         resp = g.models.generate_content(
             model=config.TTS_MODEL, contents=STYLE + chunk,

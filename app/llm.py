@@ -15,7 +15,7 @@ _client = None
 def client():
     global _client
     if _client is None:
-        _client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY, max_retries=4)
+        _client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY, max_retries=3, timeout=240)
     return _client
 
 
@@ -65,7 +65,9 @@ def ask_json(prompt, system="", model=None, max_tokens=4000, note=""):
     try:
         return parse_json(out)
     except Exception:
-        out = ask(prompt + "\n\nIMPORTANT: reply with valid JSON only.", system, model, max_tokens, note)
+        log.warning("no JSON in reply (%s): %r", note, (out or "")[:300])
+        out = ask(prompt + "\n\nIMPORTANT: reply with ONE valid JSON object only, starting with {.",
+                  system, model, max(max_tokens, 2000), note)
         return parse_json(out)
 
 

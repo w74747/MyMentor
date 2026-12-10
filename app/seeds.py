@@ -6,8 +6,7 @@ TOPICS = [
         "description": "الاقتصاد الكلي والعالمي، الأسواق، السياسات النقدية والمالية، والاتجاهات الاقتصادية وأثرها على الأعمال والأفراد، مع اهتمام بالخليج وعُمان",
         "queries": ["تحليل الاقتصاد العالمي", "اقتصاد الخليج", "شرح مفاهيم اقتصادية",
                     "global economy outlook analysis", "macroeconomics explained", "economic trends interview"],
-        "feeds": ["https://www.economist.com/finance-and-economics/rss.xml",
-                  "https://www.economist.com/business/rss.xml"],
+        "feeds": ["https://www.imf.org/en/Blogs/rss", "https://www.brookings.edu/topic/economics/feed/"],
     },
     {
         "name": "الأعمال: تطويرها وإدارتها",
