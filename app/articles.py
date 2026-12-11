@@ -4,7 +4,7 @@ import hashlib
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urljoin, urlparse, urlunparse
 
 import feedparser
 import httpx
@@ -20,7 +20,7 @@ BLOCKED = ["youtube.com", "facebook.com", "instagram.com", "tiktok.com", "x.com"
 
 
 # Hard paywalls: their pages can't be read in full, so they are never candidates
-PAYWALLED = ["economist.com", "ft.com", "wsj.com", "bloomberg.com", "nytimes.com", "barrons.com",
+PAYWALLED = ["hbrarabic.com", "economist.com", "ft.com", "wsj.com", "bloomberg.com", "nytimes.com", "barrons.com",
              "theinformation.com", "washingtonpost.com", "businessinsider.com", "foreignaffairs.com"]
 
 
@@ -53,15 +53,19 @@ def from_feeds(feeds, lookback_days):
         except Exception as e:
             log.warning("feed %s failed: %s", f, e)
             continue
+        base = parsed.feed.get("link") or f   # some feeds (e.g. HBR) give relative links
         for e in parsed.entries[:30]:
             t = e.get("published_parsed") or e.get("updated_parsed")
             pub = datetime(*t[:6], tzinfo=timezone.utc) if t else None
             if (pub and pub < cutoff) or not e.get("link"):
                 continue
+            e["link"] = urljoin(base, e["link"])
+            if not e["link"].startswith("http"):
+                continue
             img = ""
             for m in e.get("media_content", []) + e.get("media_thumbnail", []):
                 img = m.get("url", "") or img
-            out.append(_cand(e.link, e.get("title", ""), pub.isoformat() if pub else None,
+            out.append(_cand(e["link"], e.get("title", ""), pub.isoformat() if pub else None,
                              re.sub(r"<[^>]+>", " ", e.get("summary", ""))[:300], image=img))
     return out
 

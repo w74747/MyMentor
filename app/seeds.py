@@ -13,16 +13,14 @@ TOPICS = [
         "description": "ريادة الأعمال، تطوير الأعمال والنمو، الاستراتيجية، إدارة العمليات والشركات، نماذج الأعمال والابتكار",
         "queries": ["تطوير الأعمال", "إدارة الأعمال والشركات", "استراتيجية الشركات",
                     "business strategy lecture", "business development growth", "how to scale a company"],
-        "feeds": ["http://feeds.hbr.org/harvardbusiness", "https://knowledge.wharton.upenn.edu/feed/",
-                  "https://hbrarabic.com/feed/"],
+        "feeds": ["http://feeds.hbr.org/harvardbusiness", "https://knowledge.wharton.upenn.edu/feed/"],
     },
     {
         "name": "الإدارة والقيادة",
         "description": "مهارات القيادة والإدارة، بناء الفرق، اتخاذ القرار، التواصل القيادي، إدارة الأداء والتغيير وثقافة المنظمات",
         "queries": ["مهارات القيادة", "مهارات المدير الناجح", "بناء فرق العمل",
                     "leadership skills talk", "management lessons CEO interview", "decision making leadership"],
-        "feeds": ["https://sloanreview.mit.edu/feed/", "http://feeds.hbr.org/harvardbusiness",
-                  "https://hbrarabic.com/feed/"],
+        "feeds": ["https://sloanreview.mit.edu/feed/", "http://feeds.hbr.org/harvardbusiness"],
     },
     {
         "name": "تطوير الذات",
