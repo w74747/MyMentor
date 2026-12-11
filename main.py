@@ -27,6 +27,10 @@ async def main():
     await aioweb.TCPSite(runner, "0.0.0.0", config.PORT).start()
     logging.info("web app listening on :%s (%s)", config.PORT, config.APP_URL or "no public domain yet")
 
+    # embed anything saved while Gemini was unavailable
+    from app import knowledge
+    asyncio.get_running_loop().run_in_executor(None, knowledge.backfill_embeddings)
+
     # telegram bot + daily schedule
     bot = build_app()
     await bot.initialize()

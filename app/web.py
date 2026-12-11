@@ -118,7 +118,10 @@ async def make_audio(request):
                 mp3, duration, peaks = await asyncio.to_thread(tts.synthesize, text)
             except Exception as e:
                 log.exception("tts failed")
-                return web.json_response({"error": str(e)[:300]}, status=502)
+                msg = str(e)
+                if "401" in msg or "UNAUTHENTICATED" in msg or "API key" in msg:
+                    msg = "مفتاح Gemini غير صالح. أنشئ مفتاحاً جديداً من aistudio.google.com وضعه في Railway."
+                return web.json_response({"error": msg[:300]}, status=502)
             await asyncio.to_thread(db.save_audio, kind, ref_id, mp3, duration, peaks)
             meta = {"duration": duration, "peaks": peaks}
     return web.json_response({"duration": meta["duration"], "peaks": meta["peaks"]})

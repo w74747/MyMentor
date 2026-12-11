@@ -55,6 +55,21 @@ def index_item(item_id, agent_id, title, summary, content):
     db.save_chunks(item_id, agent_id, chunks, vectors)
 
 
+def backfill_embeddings(limit=2000):
+    """Embed chunks saved while Gemini was unavailable (e.g. an invalid key)."""
+    rows = db.q("SELECT id, text FROM chunks WHERE embedding IS NULL ORDER BY id LIMIT %s", (limit,))
+    if not rows or not config.GEMINI_API_KEY:
+        return 0
+    vecs = embed([r["text"] for r in rows])
+    done = 0
+    for r, v in zip(rows, vecs):
+        if v is not None:
+            db.q("UPDATE chunks SET embedding=%s WHERE id=%s", (v, r["id"]))
+            done += 1
+    log.info("backfilled %d/%d embeddings", done, len(rows))
+    return done
+
+
 def retrieve(question, agent_id=None, k=12):
     rows = db.all_chunks(agent_id)
     qv = embed([question], task="RETRIEVAL_QUERY")[0]
