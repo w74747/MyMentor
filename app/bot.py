@@ -14,7 +14,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Con
                           MessageHandler, filters)
 
 from . import agent as agent_mod
-from . import config, costs, db, knowledge, llm, web, youtube
+from . import config, costs, db, knowledge, llm, tts, web, youtube
 
 log = logging.getLogger(__name__)
 TZ = ZoneInfo(config.TIMEZONE)
@@ -42,6 +42,8 @@ HELP = """أنا مرشدك الذكي 🤖
 /feed رقم رابط — خلاصة RSS لوكيل مقالات
 /pause رقم · /resume رقم · /remove رقم
 /knowledge رقم — ما تعلمه الوكيل
+
+🔊 /voice — اختيار صوت القراءة (عُماني، سعودي، إماراتي…) مع عينة
 
 💰 التكلفة:
 /cost — تقرير الإنفاق والرصيد المتبقي
@@ -410,7 +412,8 @@ async def cmd_status(update: Update, ctx):
     agents = await asyncio.to_thread(db.list_agents)
     h, m = await asyncio.to_thread(_digest_time)
     keys = {"Claude": config.ANTHROPIC_API_KEY, "YouTube": config.YOUTUBE_API_KEY, "Gemini": config.GEMINI_API_KEY,
-            "TranscriptAPI": config.TRANSCRIPT_API_KEY, "Exa": config.EXA_API_KEY, "Jina": config.JINA_API_KEY}
+            "TranscriptAPI": config.TRANSCRIPT_API_KEY, "Exa": config.EXA_API_KEY, "Jina": config.JINA_API_KEY,
+            "Azure Speech": config.AZURE_SPEECH_KEY}
     today = await asyncio.to_thread(costs.spent_today)
     lines = [f"⏰ الملخص اليومي: {h:02d}:{m:02d} ({config.TIMEZONE})" + (" · بخصم الدفعات 50%" if config.USE_BATCH else ""),
              f"🤖 الوكلاء: {sum(a['active'] for a in agents)} نشط من {len(agents)} · المواضيع: {len({a['topic'] for a in agents})}",
@@ -452,6 +455,17 @@ async def cmd_budget(update: Update, ctx):
         return
     await asyncio.to_thread(db.set_setting, "daily_budget", v)
     await update.message.reply_text(f"✅ السقف اليومي الآن {v:.2f}$." if v > 0 else "✅ أُلغي السقف اليومي.")
+
+
+@owner_only
+async def cmd_voice(update: Update, ctx):
+    if not config.AZURE_SPEECH_KEY:
+        await update.message.reply_text("اختيار الصوت يعمل مع Azure Speech. أضف AZURE_SPEECH_KEY و AZURE_SPEECH_REGION في Railway أولاً.")
+        return
+    cur = await asyncio.to_thread(tts.azure_voice)
+    rows = [[InlineKeyboardButton(("✅ " if v == cur else "") + name, callback_data=f"vs:{v}")]
+            for v, name in tts.AZURE_VOICES.items()]
+    await update.message.reply_text("اختر صوتاً لتسمع عينة منه، ثم اعتمده:", reply_markup=InlineKeyboardMarkup(rows))
 
 
 async def _answer(update: Update, ctx, question, agent_id=None):
@@ -504,6 +518,26 @@ async def on_button(update: Update, ctx):
             await qr.edit_message_text(f"✅ صار «{a['name']}» يتابع قناة «{ch['title']}».")
         except Exception as e:
             await qr.answer(f"تعذر: {e}"[:190], show_alert=True)
+    elif data.startswith("vs:"):
+        voice = data[3:]
+        if voice not in tts.AZURE_VOICES:
+            await qr.answer()
+            return
+        await qr.answer("جاري تجهيز العينة…")
+        try:
+            ogg = await asyncio.to_thread(tts.sample, voice)
+        except Exception as e:
+            await qr.message.reply_text(f"⚠️ تعذرت العينة: {str(e)[:200]}")
+            return
+        await ctx.bot.send_voice(chat_id=qr.message.chat_id, voice=ogg, caption=tts.AZURE_VOICES[voice],
+                                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                                     "اعتمد هذا الصوت ✅", callback_data=f"vset:{voice}")]]))
+    elif data.startswith("vset:"):
+        voice = data[5:]
+        if voice in tts.AZURE_VOICES:
+            await asyncio.to_thread(db.set_setting, "tts_voice", voice)
+            await qr.answer("تم")
+            await qr.message.reply_text(f"✅ صار صوت القراءة: {tts.AZURE_VOICES[voice]}.\nيُطبَّق على الملخصات التي لم يُولَّد صوتها بعد.")
     elif data == "ch:no":
         await qr.edit_message_text("حسناً، لن أقترحها مجدداً.")
     else:
@@ -519,7 +553,7 @@ def build_app():
                      ("channels", cmd_channels), ("unchannel", cmd_unchannel), ("pause", cmd_pause),
                      ("resume", cmd_resume), ("remove", cmd_remove), ("knowledge", cmd_knowledge),
                      ("time", cmd_time), ("run", cmd_run), ("status", cmd_status), ("ask", cmd_ask),
-                     ("cost", cmd_cost), ("balance", cmd_balance), ("budget", cmd_budget)]:
+                     ("cost", cmd_cost), ("balance", cmd_balance), ("budget", cmd_budget), ("voice", cmd_voice)]:
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))

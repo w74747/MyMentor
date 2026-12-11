@@ -51,7 +51,67 @@ def _pcm_from(data):
     return data
 
 
+AZURE_VOICES = {
+    "ar-OM-AbdullahNeural": "عبدالله — عُماني",
+    "ar-OM-AyshaNeural": "عائشة — عُمانية",
+    "ar-SA-HamedNeural": "حامد — سعودي",
+    "ar-SA-ZariyahNeural": "زارية — سعودية",
+    "ar-AE-HamdanNeural": "حمدان — إماراتي",
+    "ar-AE-FatimaNeural": "فاطمة — إماراتية",
+    "ar-KW-FahedNeural": "فهد — كويتي",
+    "ar-QA-MoazNeural": "معاذ — قطري",
+}
+
+
+def provider():
+    return "azure" if config.AZURE_SPEECH_KEY else "gemini"
+
+
+def azure_voice():
+    from . import db
+    return db.get_setting("tts_voice") or config.AZURE_VOICE
+
+
+def _speak_azure(chunk, voice=None):
+    import html as _html
+    import httpx
+    voice = voice or azure_voice()
+    lang = "-".join(voice.split("-")[:2])
+    ssml = (f"<speak version='1.0' xml:lang='{lang}'><voice name='{voice}'>"
+            f"<prosody rate='-4%'>{_html.escape(chunk)}</prosody></voice></speak>")
+    r = httpx.post(
+        f"https://{config.AZURE_SPEECH_REGION}.tts.speech.microsoft.com/cognitiveservices/v1",
+        content=ssml.encode("utf-8"), timeout=120,
+        headers={"Ocp-Apim-Subscription-Key": config.AZURE_SPEECH_KEY,
+                 "Content-Type": "application/ssml+xml; charset=utf-8",
+                 "X-Microsoft-OutputFormat": "raw-24khz-16bit-mono-pcm", "User-Agent": "MyMentor"})
+    if r.status_code == 401:
+        raise RuntimeError("مفتاح Azure Speech غير صالح (401). تحقق من AZURE_SPEECH_KEY و AZURE_SPEECH_REGION.")
+    r.raise_for_status()
+    costs.record_units("azure-speech", len(chunk), 0.0, "tts characters")
+    return r.content
+
+
 def _speak(chunk):
+    if provider() == "azure":
+        try:
+            return _speak_azure(chunk)
+        except Exception as e:
+            if not config.GEMINI_API_KEY:
+                raise
+            log.warning("azure tts failed, falling back to gemini: %s", e)
+    return _speak_gemini(chunk)
+
+
+def sample(voice, text="مرحباً، هذا مثال لصوتي. سأقرأ لك ملخصاتك اليومية بهذا الصوت."):
+    """A short sample as a voice message (ogg/opus), used to pick a voice."""
+    pcm = _speak_azure(text, voice)
+    p = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "pipe:0",
+                        "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"], input=pcm, capture_output=True, check=True)
+    return p.stdout
+
+
+def _speak_gemini(chunk):
     from google import genai
     from google.genai import types
     g = genai.Client(api_key=config.GEMINI_API_KEY, http_options=types.HttpOptions(timeout=180000))
@@ -95,8 +155,8 @@ def to_mp3(pcm):
 
 def synthesize(text):
     """Return (mp3_bytes, duration_seconds, peaks)."""
-    if not config.GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY غير مضبوط، والصوت يحتاجه")
+    if not config.GEMINI_API_KEY and not config.AZURE_SPEECH_KEY:
+        raise RuntimeError("لا يوجد مزوّد صوت: أضف AZURE_SPEECH_KEY أو GEMINI_API_KEY")
     from concurrent.futures import ThreadPoolExecutor
     text = clean_for_speech(text)
     with ThreadPoolExecutor(max_workers=4) as pool:      # chunks in parallel, joined in order

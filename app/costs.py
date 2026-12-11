@@ -107,7 +107,7 @@ def over_budget():
 
 # ---------- balances ----------
 PROVIDERS = {"anthropic": "Anthropic (Claude)", "transcriptapi": "TranscriptAPI",
-             "exa": "Exa", "gemini": "Gemini"}
+             "exa": "Exa", "gemini": "Gemini", "azure-speech": "Azure Speech"}
 
 
 def set_balance(provider, amount):
@@ -146,11 +146,16 @@ def report():
         extra = ""
         if r["provider"] == "transcriptapi":
             extra = f" · {int(r['units'])} رصيد"
+        elif r["provider"] == "azure-speech":
+            extra = f" · {int(r['units']):,} حرف"
         elif r["provider"] == "anthropic" and r["units"]:
             extra = f" · {int(r['units'])} بحث ويب"
         lines.append(f"• {PROVIDERS.get(r['provider'], r['provider'])}: {float(r['cost']):.3f}${extra}")
     if not rows:
         lines.append("• لا يوجد استهلاك بعد")
+    az = db.spend_since(month_start.astimezone(timezone.utc), "azure-speech")
+    if int(az["u"]):
+        lines.append(f"🔊 الصوت هذا الشهر: {int(az['u']):,} حرف من 500,000 مجاناً في Azure")
     lines += ["", "الرصيد المتبقي التقديري:"]
     any_bal = False
     for p, label in PROVIDERS.items():
