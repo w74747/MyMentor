@@ -77,6 +77,27 @@ ALTER TABLE digests ALTER COLUMN agent_id DROP NOT NULL;
 ALTER TABLE digests ADD COLUMN IF NOT EXISTS topic TEXT NOT NULL DEFAULT '';
 ALTER TABLE digests ADD COLUMN IF NOT EXISTS item_ids JSONB NOT NULL DEFAULT '[]';
 
+CREATE TABLE IF NOT EXISTS editions (
+    id SERIAL PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'daily',
+    brief TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE digests ADD COLUMN IF NOT EXISTS edition_id INT REFERENCES editions(id) ON DELETE SET NULL;
+CREATE TABLE IF NOT EXISTS lists (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT '#f5b301',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS list_entries (
+    list_id INT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    ref_id INT NOT NULL,
+    added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (list_id, kind, ref_id)
+);
+
 CREATE TABLE IF NOT EXISTS usage (
     id SERIAL PRIMARY KEY,
     ts TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -123,6 +144,16 @@ def conn():
 def init():
     with conn() as c:
         c.execute(SCHEMA)
+    _group_old_digests()
+
+
+def _group_old_digests():
+    """Digests written before editions existed: one edition per day (Muscat time)."""
+    days = q("""SELECT (created_at AT TIME ZONE %s)::date AS d, min(created_at) AS t, array_agg(id) AS ids
+                FROM digests WHERE edition_id IS NULL GROUP BY 1 ORDER BY 1""", (config.TIMEZONE,))
+    for day in days:
+        eid = q("INSERT INTO editions(kind, created_at) VALUES ('daily', %s) RETURNING id", (day["t"],), one=True)["id"]
+        q("UPDATE digests SET edition_id=%s WHERE id = ANY(%s)", (eid, day["ids"]))
 
 
 def q(sql, args=(), one=False):
@@ -295,6 +326,54 @@ def get_digest(digest_id):
     return q("SELECT * FROM digests WHERE id=%s", (digest_id,), one=True)
 
 
+# ---------- editions (one inbox message per day, plus extras on demand) ----------
+def create_edition(kind, brief, digest_ids):
+    eid = q("INSERT INTO editions(kind, brief) VALUES (%s,%s) RETURNING id", (kind, brief), one=True)["id"]
+    q("UPDATE digests SET edition_id=%s WHERE id = ANY(%s)", (eid, list(digest_ids)))
+    return eid
+
+
+def get_edition(eid):
+    e = q("SELECT * FROM editions WHERE id=%s", (eid,), one=True)
+    if not e:
+        return None
+    e["digests"] = q("SELECT id, topic, text, item_ids FROM digests WHERE edition_id=%s ORDER BY id", (eid,))
+    return e
+
+
+# ---------- favourite lists ----------
+def lists_all():
+    return q("""SELECT l.id, l.name, l.color, count(e.ref_id) AS count FROM lists l
+                LEFT JOIN list_entries e ON e.list_id = l.id GROUP BY l.id ORDER BY l.created_at""")
+
+
+def list_create(name, color):
+    return q("INSERT INTO lists(name, color) VALUES (%s,%s) RETURNING id, name, color", (name[:60], color), one=True)
+
+
+def list_update(list_id, name=None, color=None):
+    if name:
+        q("UPDATE lists SET name=%s WHERE id=%s", (name[:60], list_id))
+    if color:
+        q("UPDATE lists SET color=%s WHERE id=%s", (color, list_id))
+
+
+def list_delete(list_id):
+    q("DELETE FROM lists WHERE id=%s", (list_id,))
+
+
+def list_toggle(list_id, kind, ref_id, on):
+    if on:
+        q("INSERT INTO list_entries(list_id, kind, ref_id) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+          (list_id, kind, ref_id))
+    else:
+        q("DELETE FROM list_entries WHERE list_id=%s AND kind=%s AND ref_id=%s", (list_id, kind, ref_id))
+
+
+def lists_of(kind, ref_id):
+    return [r["list_id"] for r in q("SELECT list_id FROM list_entries WHERE kind=%s AND ref_id=%s", (kind, ref_id))]
+
+
 # ---------- usage ----------
 def add_usage(provider, model="", input_tokens=0, output_tokens=0, units=0, cost_usd=0.0,
               batch=False, note=""):
@@ -353,40 +432,57 @@ def save_progress(kind, ref_id, position=0, duration=0, scroll=0, done=False):
       (kind, ref_id, position, duration, scroll, done))
 
 
-def feed_items(before_id=None, topic=None, limit=30):
-    sql = """SELECT i.id, i.title, i.author, i.url, i.image_url, i.one_line, i.created_at, i.score,
-                    i.feedback, a.kind, a.topic, p.position, p.duration, p.done, (p.kind IS NOT NULL) AS opened,
-                    (au.ref_id IS NOT NULL) AS has_audio
-             FROM items i JOIN agents a ON a.id = i.agent_id
-             LEFT JOIN progress p ON p.kind='item' AND p.ref_id=i.id
-             LEFT JOIN audio au ON au.kind='item' AND au.ref_id=i.id
-             WHERE i.status='done'"""
-    args = []
-    if before_id:
-        sql += " AND i.id < %s"
-        args.append(before_id)
+def _filters(alias, kind, topic, list_id, date_from, date_to):
+    where, args = [], []
+    if date_from:
+        where.append(f"{alias}.created_at >= (%s::date::timestamp AT TIME ZONE %s)")
+        args += [date_from, config.TIMEZONE]
+    if date_to:
+        where.append(f"{alias}.created_at < ((%s::date + 1)::timestamp AT TIME ZONE %s)")
+        args += [date_to, config.TIMEZONE]
+    if list_id:
+        where.append(f"EXISTS (SELECT 1 FROM list_entries le WHERE le.list_id=%s AND le.kind=%s AND le.ref_id={alias}.id)")
+        args += [list_id, kind]
     if topic:
-        sql += " AND a.topic=%s"
+        if kind == "edition":
+            where.append(f"EXISTS (SELECT 1 FROM digests dd WHERE dd.edition_id={alias}.id AND dd.topic=%s)")
+        else:
+            where.append("a.topic=%s")
         args.append(topic)
-    sql += " ORDER BY i.created_at DESC, i.id DESC LIMIT %s"
-    args.append(limit)
-    return q(sql, args)
+    return (" AND " + " AND ".join(where)) if where else "", args
 
 
-def feed_digests(before_id=None, topic=None, limit=30):
-    sql = """SELECT d.id, d.topic, d.created_at, left(d.text, 300) AS preview, d.item_ids,
-                    p.position, p.duration, p.done, (p.kind IS NOT NULL) AS opened
-             FROM digests d LEFT JOIN progress p ON p.kind='digest' AND p.ref_id=d.id WHERE TRUE"""
-    args = []
-    if before_id:
-        sql += " AND d.id < %s"
-        args.append(before_id)
-    if topic:
-        sql += " AND d.topic=%s"
-        args.append(topic)
-    sql += " ORDER BY d.created_at DESC, d.id DESC LIMIT %s"
-    args.append(limit)
-    return q(sql, args)
+def _stars(kind, alias):
+    return f"""(SELECT COALESCE(json_agg(json_build_object('id', l.id, 'color', l.color, 'name', l.name)), '[]')
+               FROM list_entries le JOIN lists l ON l.id=le.list_id WHERE le.kind='{kind}' AND le.ref_id={alias}.id) AS lists"""
+
+
+def feed_items(page=1, size=10, topic=None, list_id=None, date_from=None, date_to=None):
+    cond, args = _filters("i", "item", topic, list_id, date_from, date_to)
+    base = f"FROM items i JOIN agents a ON a.id = i.agent_id WHERE i.status='done'{cond}"
+    total = q(f"SELECT count(*) AS n {base}", args, one=True)["n"]
+    rows = q(f"""SELECT i.id, i.title, i.author, i.url, i.image_url, i.one_line, i.created_at, i.score,
+                       i.feedback, a.kind, a.topic, p.position, p.duration, p.done, (p.kind IS NOT NULL) AS opened,
+                       {_stars('item', 'i')}
+                {base.replace("WHERE i.status", "LEFT JOIN progress p ON p.kind='item' AND p.ref_id=i.id WHERE i.status")}
+                ORDER BY i.created_at DESC, i.id DESC LIMIT %s OFFSET %s""", args + [size, (page - 1) * size])
+    return rows, total
+
+
+def feed_editions(page=1, size=10, topic=None, list_id=None, date_from=None, date_to=None):
+    cond, args = _filters("e", "edition", topic, list_id, date_from, date_to)
+    total = q(f"SELECT count(*) AS n FROM editions e WHERE TRUE{cond}", args, one=True)["n"]
+    rows = q(f"""SELECT e.id, e.kind, e.created_at, left(e.brief, 400) AS brief,
+                   (SELECT COALESCE(json_agg(d.topic ORDER BY d.id), '[]') FROM digests d WHERE d.edition_id=e.id) AS topics,
+                   (SELECT COALESCE(sum(jsonb_array_length(d.item_ids)), 0) FROM digests d WHERE d.edition_id=e.id) AS count,
+                   (SELECT left(d.text, 300) FROM digests d WHERE d.edition_id=e.id ORDER BY d.id LIMIT 1) AS first_text,
+                   (SELECT i.image_url FROM digests d, jsonb_array_elements_text(d.item_ids) x(iid)
+                      JOIN items i ON i.id = x.iid::int WHERE d.edition_id=e.id AND i.image_url<>'' LIMIT 1) AS image,
+                   p.position, p.duration, p.done, (p.kind IS NOT NULL) AS opened, {_stars('edition', 'e')}
+                FROM editions e LEFT JOIN progress p ON p.kind='edition' AND p.ref_id=e.id
+                WHERE TRUE{cond} ORDER BY e.created_at DESC, e.id DESC LIMIT %s OFFSET %s""",
+             args + [size, (page - 1) * size])
+    return rows, total
 
 
 def topics():

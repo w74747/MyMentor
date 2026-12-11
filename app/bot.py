@@ -24,7 +24,7 @@ KIND_WORDS = {"يوتيوب": "youtube", "فيديو": "youtube", "youtube": "yo
 KIND_LABEL = {"youtube": "🎥 فيديو", "articles": "📰 مقالات"}
 
 HELP = """أنا مرشدك الذكي 🤖
-وكلائي يتابعون يوتيوب والمقالات يومياً في مواضيعك، ويرسلون لك ملخصاً واحداً لكل موضوع، ولا يكررون أي مصدر.
+وكلائي يتابعون يوتيوب والمقالات في مواضيعك، ويرسلون لك رسالة واحدة كل صباح، ولا يكررون أي مصدر. وإن أردت ملخصاً إضافياً اطلبه بـ /run
 
 💬 الاستشارة: اكتب سؤالك مباشرة، وسأجيبك مما تعلمه الوكلاء مع المصادر.
 /ask رقم سؤال — اسأل وكيلاً محدداً
@@ -50,8 +50,8 @@ HELP = """أنا مرشدك الذكي 🤖
 
 ⏰ التشغيل:
 /time 07:00 — وقت وصول الملخص
-/run — تشغيل الآن (فوري، بلا خصم الدفعات)
-/run رقم — وكيل واحد الآن
+/run — ملخص إضافي الآن (يصلك ملخص واحد تلقائياً كل صباح)
+/run رقم — ملخص إضافي من وكيل واحد
 /status — الحالة"""
 
 
@@ -112,31 +112,26 @@ def _feedback_markup(items):
 
 
 # ---------- running agents ----------
-async def run_agents(app: Application, agent_ids=None, use_batch=False, send_at=None):
+async def run_agents(app: Application, agent_ids=None, use_batch=False, send_at=None, edition_kind="extra"):
     chat = await asyncio.to_thread(owner_id)
     if not chat:
         log.warning("no owner yet; send /start to the bot first")
-        return
+        return "no_owner"
     if RUN_LOCK.locked():
-        await send(app.bot, chat, "⏳ الوكلاء يعملون الآن بالفعل، سأرسل النتائج عند الانتهاء.")
-        return
+        await send(app.bot, chat, "⏳ الوكلاء يعملون الآن بالفعل، ستصلك النتيجة عند الانتهاء.")
+        return "running"
     async with RUN_LOCK:
         try:
-            result = await asyncio.to_thread(agent_mod.run_all, agent_ids, use_batch)
+            result = await asyncio.to_thread(agent_mod.run_all, agent_ids, use_batch, edition_kind)
         except Exception as e:
             log.exception("run failed")
             await send(app.bot, chat, f"⚠️ تعذر تشغيل الوكلاء: {str(e)[:300]}")
-            return
-    if send_at:  # nightly batch run: hold the digests until the chosen morning time
+            return "failed"
+    if send_at:  # nightly run: hold the message until the chosen morning time
         wait = (send_at - datetime.now(TZ)).total_seconds()
         if wait > 0:
             await asyncio.sleep(wait)
-    link = await asyncio.to_thread(web.app_link)
-    for d in result["digests"]:
-        listen = f"\n\n🎧 استمع واقرأ في التطبيق: {config.APP_URL}/digest/{d['digest_id']}" if link else ""
-        await send(app.bot, chat, f"📚 {d['topic']}\n{'─' * 18}\n\n{d['text']}{listen}")
-        await app.bot.send_message(chat_id=chat, text="قيّم مصادر اليوم ليتعلم الوكيل ذوقك:",
-                                   reply_markup=_feedback_markup(d["items"]))
+    await send_edition(app, chat, result, edition_kind)
     for s in result["suggestions"]:
         kb = InlineKeyboardMarkup([[
             InlineKeyboardButton("➕ تابِع القناة", callback_data=f"ch:add:{s['agent']['id']}:{s['channel_id']}"),
@@ -145,10 +140,28 @@ async def run_agents(app: Application, agent_ids=None, use_batch=False, send_at=
             chat_id=chat, reply_markup=kb,
             text=f"💡 قناة «{s['title']}» قدمت {s['n']} فيديوهات عالية القيمة لوكيل «{s['agent']['name']}». "
                  "هل تريد متابعتها مباشرة؟")
+    return "done"
+
+
+async def send_edition(app, chat, result, kind):
+    """One Telegram message per run: the day's brief, the topics covered, and a button to the app."""
+    now = datetime.now(TZ)
+    title = ("📬 ملخص اليوم" if kind == "daily" else "📬 ملخص إضافي") + f" — {now.day}/{now.month}"
+    if not result["digests"]:
+        body = "لم يجد الوكلاء محتوى جديداً ذا قيمة هذه المرة."
+    else:
+        body = result.get("brief") or "\n".join(f"• {d['topic']}" for d in result["digests"])
+        n = sum(len(d["items"]) for d in result["digests"])
+        body += f"\n\n📚 {len(result['digests'])} مواضيع · {n} مصدراً"
+    if result["quiet"]:
+        body += "\nℹ️ لا جديد في: " + "، ".join(result["quiet"])
     for note in result["notes"]:
-        await send(app.bot, chat, note)
-    if result["quiet"] and not agent_ids:
-        await send(app.bot, chat, "ℹ️ لا جديد ذا قيمة اليوم في: " + "، ".join(result["quiet"]))
+        body += "\n" + note
+    markup = None
+    if config.APP_URL and result.get("edition_id"):
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton(
+            "📖 اقرأ واستمع في التطبيق", url=f"{config.APP_URL}/edition/{result['edition_id']}")]])
+    await send(app.bot, chat, f"{title}\n\n{body}", markup)
 
 
 def _digest_time():
@@ -163,7 +176,7 @@ async def nightly_job(ctx: ContextTypes.DEFAULT_TYPE):
     send_at = now.replace(hour=h, minute=m, second=0, microsecond=0)
     if send_at < now:
         send_at += timedelta(days=1)
-    await run_agents(ctx.application, use_batch=config.USE_BATCH, send_at=send_at)
+    await run_agents(ctx.application, use_batch=config.USE_BATCH, send_at=send_at, edition_kind="daily")
 
 
 def schedule_daily(app: Application, hhmm: str):
@@ -388,8 +401,8 @@ async def cmd_time(update: Update, ctx):
 @owner_only
 async def cmd_run(update: Update, ctx):
     ids = [int(x) for x in ctx.args if x.isdigit()] or None
-    await update.message.reply_text("🚀 بدأ الوكلاء العمل، قد يستغرق ذلك عدة دقائق. سأرسل الملخصات فور جاهزيتها.")
-    ctx.application.create_task(run_agents(ctx.application, ids))
+    await update.message.reply_text("🚀 طلبت ملخصاً إضافياً. يعمل الوكلاء الآن، وتصلك رسالة واحدة عند الانتهاء خلال دقائق.")
+    ctx.application.create_task(run_agents(ctx.application, ids, edition_kind="extra"))
 
 
 @owner_only

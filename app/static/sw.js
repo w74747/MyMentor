@@ -1,5 +1,5 @@
 // Offline shell + last-seen feed. Audio and live data always come from the network.
-const CACHE = 'mymentor-v1';
+const CACHE = 'mymentor-v2';
 const SHELL = ['/', '/static/manifest.webmanifest', '/static/icon-192.png', '/static/icon-512.png'];
 
 self.addEventListener('install', e => {

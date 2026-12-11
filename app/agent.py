@@ -281,7 +281,16 @@ def channel_suggestions(agents):
     return out
 
 
-def run_all(agent_ids=None, use_batch=False):
+def _brief_prompt(digests):
+    body = "\n\n".join(f"### {d['topic']}\n{d['text']}" for d in digests)
+    return (
+        "هذه ملخصات اليوم في مواضيع يتابعها المستخدم:\n\n" + body + "\n\n"
+        f"اكتب بـ{config.SUMMARY_LANGUAGE} «رسالة اليوم» الموحدة التي ستصله مرة واحدة: سطر افتتاحي قصير، ثم أهم 5 إلى 7 "
+        "دروس من كل المواضيع مرتبة حسب الأهمية، كل درس في سطرين على الأكثر ويبدأ بـ «•» ويُختم باسم موضوعه بين قوسين، "
+        "ثم سطر «خطوة اليوم:» بخطوة عملية واحدة. دون روابط، ودون Markdown، وفي حدود 1500 حرف.")
+
+
+def run_all(agent_ids=None, use_batch=False, edition_kind="daily"):
     """Run agents end to end. Returns {"digests": [{topic, digest_id, text, items}], "notes": [...],
     "suggestions": [...], "quiet": [topics with nothing new]}."""
     agents = db.list_agents(active_only=not agent_ids)
@@ -339,7 +348,14 @@ def run_all(agent_ids=None, use_batch=False):
         did = db.save_digest(r["topic"], text, ids)
         result["digests"].append({"topic": r["topic"], "digest_id": did, "text": text,
                                   "items": [(p["item_id"], p["cand"]["title"]) for p, *_ in entries]})
-    log.info("run finished: %d digests", len(result["digests"]))
+    result["edition_id"] = None
+    if result["digests"]:
+        brief = llm.run_many([{"id": "brief", "prompt": _brief_prompt(result["digests"]),
+                               "model": config.CLAUDE_MAIN_MODEL, "max_tokens": 1500}], use_batch, note="brief")
+        result["brief"] = brief.get("brief", "")
+        result["edition_id"] = db.create_edition(edition_kind, result["brief"],
+                                                 [d["digest_id"] for d in result["digests"]])
+    log.info("run finished: %d digests, edition %s", len(result["digests"]), result["edition_id"])
     try:
         result["suggestions"] = channel_suggestions(agents)
     except Exception as e:

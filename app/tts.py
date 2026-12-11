@@ -97,7 +97,16 @@ def synthesize(text):
     """Return (mp3_bytes, duration_seconds, peaks)."""
     if not config.GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY غير مضبوط، والصوت يحتاجه")
+    from concurrent.futures import ThreadPoolExecutor
     text = clean_for_speech(text)
-    pcm = b"".join(_speak(c) for c in _chunks(text))
+    with ThreadPoolExecutor(max_workers=4) as pool:      # chunks in parallel, joined in order
+        pcm = b"".join(pool.map(_speak, _chunks(text)))
     samples = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16)
     return to_mp3(pcm), len(samples) / RATE, peaks_from(samples)
+
+
+def mp3_to_voice(mp3):
+    """Opus/OGG: the format WhatsApp uses for voice messages (and ~3x smaller)."""
+    p = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-c:a", "libopus", "-b:a", "32k",
+                        "-ac", "1", "-f", "ogg", "pipe:1"], input=mp3, capture_output=True, check=True)
+    return p.stdout

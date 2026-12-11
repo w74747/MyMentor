@@ -37,6 +37,16 @@ async def main():
     await start_scheduler(bot)
     await bot.start()
     await bot.updater.start_polling(drop_pending_updates=True)
+
+    # "extra summary" button in the app = /run in Telegram
+    from app import bot as bot_mod, web as web_mod
+
+    async def run_hook():
+        if bot_mod.RUN_LOCK.locked():
+            return "running"
+        bot.create_task(bot_mod.run_agents(bot, edition_kind="extra"))
+        return "started"
+    web_mod.RUN_HOOK = run_hook
     try:
         await asyncio.Event().wait()
     finally:
