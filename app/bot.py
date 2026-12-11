@@ -457,15 +457,22 @@ async def cmd_budget(update: Update, ctx):
     await update.message.reply_text(f"✅ السقف اليومي الآن {v:.2f}$." if v > 0 else "✅ أُلغي السقف اليومي.")
 
 
+def _voice_menu(cur_voice, cur_style):
+    rows = [[InlineKeyboardButton(("✅ " if k == cur_style else "") + n, callback_data=f"vst:{k}")
+             for k, n in tts.STYLES.items()]]
+    rows += [[InlineKeyboardButton(("✅ " if v == cur_voice else "🔊 ") + name, callback_data=f"vs:{v}")]
+             for v, name in tts.AZURE_VOICES.items() if config.AZURE_SPEECH_KEY or v.startswith("gemini:")]
+    rows.append([InlineKeyboardButton("🔄 أعد توليد الأصوات السابقة بالإعداد الحالي", callback_data="vclear")])
+    return InlineKeyboardMarkup(rows)
+
+
 @owner_only
 async def cmd_voice(update: Update, ctx):
-    if not config.AZURE_SPEECH_KEY:
-        await update.message.reply_text("اختيار الصوت يعمل مع Azure Speech. أضف AZURE_SPEECH_KEY و AZURE_SPEECH_REGION في Railway أولاً.")
-        return
-    cur = await asyncio.to_thread(tts.azure_voice)
-    rows = [[InlineKeyboardButton(("✅ " if v == cur else "") + name, callback_data=f"vs:{v}")]
-            for v, name in tts.AZURE_VOICES.items()]
-    await update.message.reply_text("اختر صوتاً لتسمع عينة منه، ثم اعتمده:", reply_markup=InlineKeyboardMarkup(rows))
+    cur = await asyncio.to_thread(tts.azure_voice) if config.AZURE_SPEECH_KEY else f"gemini:{config.TTS_VOICE}"
+    st = await asyncio.to_thread(tts.style)
+    await update.message.reply_text(
+        "🔊 صوت القراءة\n\nأولاً اختر الأسلوب (الصف الأول)، ثم اضغط أي صوت لتصلك عينة بهذا الأسلوب، واعتمد ما يعجبك.",
+        reply_markup=_voice_menu(cur, st))
 
 
 async def _answer(update: Update, ctx, question, agent_id=None):
@@ -523,13 +530,14 @@ async def on_button(update: Update, ctx):
         if voice not in tts.AZURE_VOICES:
             await qr.answer()
             return
-        await qr.answer("جاري تجهيز العينة…")
+        await qr.answer("جاري تجهيز العينة… ثوانٍ")
         try:
             ogg = await asyncio.to_thread(tts.sample, voice)
         except Exception as e:
             await qr.message.reply_text(f"⚠️ تعذرت العينة: {str(e)[:200]}")
             return
-        await ctx.bot.send_voice(chat_id=qr.message.chat_id, voice=ogg, caption=tts.AZURE_VOICES[voice],
+        st = await asyncio.to_thread(tts.style)
+        await ctx.bot.send_voice(chat_id=qr.message.chat_id, voice=ogg, caption=f"{tts.AZURE_VOICES[voice]} · {tts.STYLES[st]}",
                                  reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
                                      "اعتمد هذا الصوت ✅", callback_data=f"vset:{voice}")]]))
     elif data.startswith("vset:"):
@@ -538,6 +546,20 @@ async def on_button(update: Update, ctx):
             await asyncio.to_thread(db.set_setting, "tts_voice", voice)
             await qr.answer("تم")
             await qr.message.reply_text(f"✅ صار صوت القراءة: {tts.AZURE_VOICES[voice]}.\nيُطبَّق على الملخصات التي لم يُولَّد صوتها بعد.")
+    elif data.startswith("vst:"):
+        st = data[4:]
+        if st in tts.STYLES:
+            await asyncio.to_thread(db.set_setting, "tts_style", st)
+            cur = await asyncio.to_thread(tts.azure_voice) if config.AZURE_SPEECH_KEY else f"gemini:{config.TTS_VOICE}"
+            await qr.answer(f"الأسلوب: {tts.STYLES[st]}")
+            try:
+                await qr.edit_message_reply_markup(_voice_menu(cur, st))
+            except Exception:
+                pass
+    elif data == "vclear":
+        await asyncio.to_thread(db.clear_audio)
+        await qr.answer("تم")
+        await qr.message.reply_text("🔄 حُذفت الأصوات السابقة. سيُولَّد صوت كل ملخص من جديد بالإعداد الحالي عند تشغيله.")
     elif data == "ch:no":
         await qr.edit_message_text("حسناً، لن أقترحها مجدداً.")
     else:

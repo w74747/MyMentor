@@ -419,6 +419,10 @@ def save_audio(kind, ref_id, mp3, duration, peaks):
          peaks=EXCLUDED.peaks, created_at=now()""", (kind, ref_id, mp3, duration, json.dumps(peaks)))
 
 
+def clear_audio():
+    q("DELETE FROM audio")
+
+
 def get_progress(kind, ref_id):
     return q("SELECT position, duration, scroll, done FROM progress WHERE kind=%s AND ref_id=%s",
              (kind, ref_id), one=True)

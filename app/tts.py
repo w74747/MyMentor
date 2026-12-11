@@ -12,7 +12,8 @@ from . import config, costs
 log = logging.getLogger(__name__)
 RATE = 24000
 STYLE = ("Read the following Arabic text aloud, fully and exactly as written, in a calm, warm and clear "
-         "podcast-narrator voice, at a natural pace. Do not read these instructions.\n\n")
+         "podcast-narrator voice with a natural Omani / Gulf Arabic accent, at a natural pace. "
+         "Do not read these instructions.\n\n")
 
 
 def clean_for_speech(text):
@@ -60,7 +61,52 @@ AZURE_VOICES = {
     "ar-AE-FatimaNeural": "فاطمة — إماراتية",
     "ar-KW-FahedNeural": "فهد — كويتي",
     "ar-QA-MoazNeural": "معاذ — قطري",
+    "gemini:Charon": "Gemini (رجالي) — نبرة خليجية",
+    "gemini:Kore": "Gemini (نسائي) — نبرة خليجية",
 }
+STYLES = {"gulf": "لهجة عُمانية محكية", "msa": "فصحى مشكّلة بالكامل"}
+
+
+def style():
+    from . import db
+    return db.get_setting("tts_style") or "gulf"
+
+
+def make_script(text, st=None):
+    """Rewrite the summary into a script written for the ear: Omani spoken dialect (or fully
+    vowelled Standard Arabic), so the voice pronounces it naturally and correctly."""
+    from concurrent.futures import ThreadPoolExecutor
+    from . import llm
+    st = st or style()
+    if st == "gulf":
+        rule = ("أعد كتابة النص التالي بـ«اللهجة العُمانية المحكية» كما يتكلمها مذيع بودكاست عُماني مثقف: "
+                "جمل قصيرة طبيعية، ومفردات عُمانية وخليجية شائعة، دون مبالغة أو كلمات عامية غريبة. "
+                "حافظ على كل المعلومات والأرقام والأسماء وترتيبها، ولا تضف شيئاً من عندك. "
+                "ضع التشكيل على الكلمات التي قد يُخطأ في نطقها، وعلى أواخر الكلمات حيث يلزم. "
+                "اكتب الأرقام بالحروف كما تُنطق، والمصطلحات الإنجليزية بالحروف العربية كما تُلفظ. ")
+    else:
+        rule = ("حوّل النص التالي إلى نص للقراءة الصوتية بالفصحى، مع «التشكيل الكامل» لكل الكلمات بما فيها أواخرها "
+                "وفق قواعد الإعراب الصحيحة. لا تغيّر الكلمات ولا المعنى. "
+                "اكتب الأرقام بالحروف كما تُنطق، والمصطلحات الإنجليزية بالحروف العربية كما تُلفظ. ")
+    rule += "أعد النص الجاهز للقراءة فقط، دون أي مقدمة أو تعليق أو رموز أو تنسيق."
+    parts, cur = [], ""
+    for para in text.split("\n"):
+        if len(cur) + len(para) > 2500 and cur:
+            parts.append(cur)
+            cur = ""
+        cur += para + "\n"
+    if cur.strip():
+        parts.append(cur)
+
+    def one(part):
+        try:
+            return llm.ask(f"{rule}\n\n<text>\n{part}\n</text>", model=config.CLAUDE_FAST_MODEL,
+                           max_tokens=6000, note="speech script")
+        except Exception as e:
+            log.warning("speech script failed, reading original: %s", e)
+            return part
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return "\n\n".join(pool.map(one, parts))
 
 
 def provider():
@@ -92,26 +138,32 @@ def _speak_azure(chunk, voice=None):
     return r.content
 
 
-def _speak(chunk):
-    if provider() == "azure":
-        try:
-            return _speak_azure(chunk)
-        except Exception as e:
-            if not config.GEMINI_API_KEY:
-                raise
-            log.warning("azure tts failed, falling back to gemini: %s", e)
-    return _speak_gemini(chunk)
+def _speak(chunk, voice=None):
+    voice = voice or (azure_voice() if provider() == "azure" else f"gemini:{config.TTS_VOICE}")
+    if voice.startswith("gemini:"):
+        return _speak_gemini(chunk, voice.split(":", 1)[1])
+    try:
+        return _speak_azure(chunk, voice)
+    except Exception as e:
+        if not config.GEMINI_API_KEY:
+            raise
+        log.warning("azure tts failed, falling back to gemini: %s", e)
+        return _speak_gemini(chunk)
 
 
-def sample(voice, text="مرحباً، هذا مثال لصوتي. سأقرأ لك ملخصاتك اليومية بهذا الصوت."):
-    """A short sample as a voice message (ogg/opus), used to pick a voice."""
-    pcm = _speak_azure(text, voice)
+SAMPLE = ("صباح الخير. أهم ما تعلمناه اليوم: الاقتصاد العالمي يتحسن، لكن هوامش الأمان ما زالت ضعيفة، "
+          "والقائد الناجح يبني الثقة بالوضوح قبل الحماس. خطوة اليوم: حدد ثلاث أولويات فقط، والتزم بها.")
+
+
+def sample(voice, st=None):
+    """A short sample as a voice message (ogg/opus), in the chosen style, used to pick a voice."""
+    pcm = _speak(make_script(SAMPLE, st), voice)
     p = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "pipe:0",
                         "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"], input=pcm, capture_output=True, check=True)
     return p.stdout
 
 
-def _speak_gemini(chunk):
+def _speak_gemini(chunk, voice_name=None):
     from google import genai
     from google.genai import types
     g = genai.Client(api_key=config.GEMINI_API_KEY, http_options=types.HttpOptions(timeout=180000))
@@ -121,7 +173,7 @@ def _speak_gemini(chunk):
             config=types.GenerateContentConfig(
                 response_modalities=["AUDIO"],
                 speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(
-                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=config.TTS_VOICE)))))
+                    prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name or config.TTS_VOICE)))))
         costs.record_gemini(config.TTS_MODEL, resp.usage_metadata, kind="tts", note="tts")
         return _pcm_from(resp.candidates[0].content.parts[0].inline_data.data)
     except Exception as e:  # newer models may only be served through the Interactions API
@@ -130,7 +182,7 @@ def _speak_gemini(chunk):
             model=config.TTS_MODEL,
             input=[{"type": "user_input", "content": [{"type": "text", "text": STYLE + chunk}]}],
             response_format={"type": "audio"},
-            generation_config={"speech_config": [{"voice": config.TTS_VOICE}]})
+            generation_config={"speech_config": [{"voice": voice_name or config.TTS_VOICE}]})
         costs.record_gemini(config.TTS_MODEL, getattr(it, "usage", None), kind="tts", note="tts")
         return _pcm_from(it.output_audio.data)
 
@@ -158,7 +210,7 @@ def synthesize(text):
     if not config.GEMINI_API_KEY and not config.AZURE_SPEECH_KEY:
         raise RuntimeError("لا يوجد مزوّد صوت: أضف AZURE_SPEECH_KEY أو GEMINI_API_KEY")
     from concurrent.futures import ThreadPoolExecutor
-    text = clean_for_speech(text)
+    text = make_script(clean_for_speech(text))
     with ThreadPoolExecutor(max_workers=4) as pool:      # chunks in parallel, joined in order
         pcm = b"".join(pool.map(_speak, _chunks(text)))
     samples = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16)
