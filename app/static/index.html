@@ -90,8 +90,10 @@ button{background:none;border:0;cursor:pointer}
 .text ul{margin:0 0 12px;padding-right:20px}
 .text li{margin-bottom:6px}
 .text sup{color:var(--brand);font-size:11px}
-.fb{display:flex;gap:10px;justify-content:center;margin:24px 0 8px}
-.fb button{padding:8px 18px;border-radius:99px;border:1px solid var(--line);background:var(--card);font-size:20px}
+.rate{margin:28px 0 8px;padding:16px;border-radius:16px;background:var(--card);border:1px solid var(--line);text-align:center}
+.rq{font-weight:600;font-size:15px;margin-bottom:10px}
+.fb{display:flex;gap:10px;justify-content:center;margin:0 0 8px}
+.fb button{flex:1;max-width:160px;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg);font-size:15px}
 .fb button.on{border-color:var(--brand);background:var(--soft)}
 .sect{margin-top:22px}
 .sect h3{font-size:15px;color:var(--muted);margin:0 0 8px}
@@ -461,7 +463,7 @@ async function openReader(kind, id) {
       <div class="text">${richText(d.text)}</div>
       ${d.topics ? `<div class="sect"><h3>المواضيع</h3><div class="list" style="padding:0">${d.topics.map(t => `<a class="card" data-go href="/digest/${t.id}"><div class="thumb" style="width:56px;height:56px;font-size:22px">🗞️</div><div class="cbody"><div class="ctitle" style="font-size:14.5px">${esc(t.topic)}</div><div class="cline">${esc(t.preview.replace(/\s+/g, ' '))}</div><div class="meta">${t.count} مصادر</div></div></a>`).join('')}</div></div>` : ''}
       ${d.items && d.items.length ? `<div class="sect"><h3>المصادر</h3><div class="list" style="padding:0">${d.items.map(i => `<a class="card" data-go href="/item/${i.id}"><div class="thumb" style="width:56px;height:56px;font-size:22px">${thumb(i.image, KIND[i.kind] || '📘')}</div><div class="cbody"><div class="ctitle" style="font-size:14px">${esc(i.title)}</div><div class="meta">${KIND[i.kind] || ''} ${esc(i.source || '')}</div></div></a>`).join('')}</div></div>` : ''}
-      ${kind === 'item' ? `<div class="fb"><button data-fb="1" class="${d.feedback === 1 ? 'on' : ''}">👍</button><button data-fb="-1" class="${d.feedback === -1 ? 'on' : ''}">👎</button></div>` : ''}
+      ${kind === 'item' ? `<div class="rate"><div class="rq">هل كان هذا المصدر مفيداً لك؟</div><div class="fb"><button data-fb="1" class="${d.feedback === 1 ? 'on' : ''}">👍 مفيد</button><button data-fb="-1" class="${d.feedback === -1 ? 'on' : ''}">👎 غير مفيد</button></div><div class="muted" id="fbNote">${d.feedback ? 'شكراً، يتعلم الوكيل من تقييمك.' : 'تقييمك يساعد الوكيل على اختيار مصادر تناسبك.'}</div></div>` : ''}
     </div>
   </div>`;
   $('#backBtn').onclick = () => history.state !== null || history.length > 1 ? history.back() : go('/');
@@ -474,6 +476,7 @@ async function openReader(kind, id) {
   $$('[data-fb]').forEach(b => b.onclick = () => {
     const v = b.classList.contains('on') ? 0 : +b.dataset.fb;
     $$('[data-fb]').forEach(x => x.classList.toggle('on', +x.dataset.fb === v));
+    $('#fbNote').textContent = v ? 'شكراً، يتعلم الوكيل من تقييمك.' : 'تقييمك يساعد الوكيل على اختيار مصادر تناسبك.';
     post('/api/feedback', {id, value: v}).catch(() => {});
   });
   post('/api/progress', {kind, id, position: prog.position || 0, duration: prog.duration || 0, scroll: prog.scroll || 0}).catch(() => {});
