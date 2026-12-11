@@ -12,7 +12,7 @@ from . import config, costs
 log = logging.getLogger(__name__)
 RATE = 24000
 STYLE = ("Read the following Arabic text aloud, fully and exactly as written, in a calm, warm and clear "
-         "podcast-narrator voice with a natural Omani / Gulf Arabic accent, at a natural pace. "
+         "podcast-narrator voice in correct Modern Standard Arabic, following the diacritics exactly, at a natural pace. "
          "Do not read these instructions.\n\n")
 
 
@@ -32,12 +32,23 @@ def clean_for_speech(text):
 
 
 def _chunks(text, size=1400):
+    """Split for the speech service, keeping paragraph breaks (they become pauses)."""
+    pieces = []
+    for line in text.split("\n"):
+        line = line.strip()
+        while len(line) > size:                      # very long paragraph: cut at a sentence end
+            cut = max(line.rfind(c, 0, size) for c in ".!؟?،")
+            cut = cut + 1 if cut > size // 3 else size
+            pieces.append(line[:cut])
+            line = line[cut:].strip()
+        if line:
+            pieces.append(line)
     out, cur = [], ""
-    for para in re.split(r"(?<=[.!؟?\n])\s+", text):
-        if len(cur) + len(para) > size and cur:
+    for p in pieces:
+        if cur and len(cur) + len(p) > size:
             out.append(cur)
             cur = ""
-        cur += para + " "
+        cur += p + "\n"
     if cur.strip():
         out.append(cur)
     return out
@@ -53,45 +64,37 @@ def _pcm_from(data):
 
 
 AZURE_VOICES = {
-    "ar-OM-AbdullahNeural": "عبدالله — عُماني",
-    "ar-OM-AyshaNeural": "عائشة — عُمانية",
-    "ar-SA-HamedNeural": "حامد — سعودي",
-    "ar-SA-ZariyahNeural": "زارية — سعودية",
-    "ar-AE-HamdanNeural": "حمدان — إماراتي",
-    "ar-AE-FatimaNeural": "فاطمة — إماراتية",
-    "ar-KW-FahedNeural": "فهد — كويتي",
-    "ar-QA-MoazNeural": "معاذ — قطري",
-    "gemini:Charon": "Gemini (رجالي) — نبرة خليجية",
-    "gemini:Kore": "Gemini (نسائي) — نبرة خليجية",
+    "ar-SA-HamedNeural": "حامد — فصحى (موصى به)",
+    "ar-SA-ZariyahNeural": "زارية — فصحى",
+    "ar-OM-AbdullahNeural": "عبدالله — فصحى",
+    "ar-OM-AyshaNeural": "عائشة — فصحى",
+    "ar-AE-HamdanNeural": "حمدان — فصحى",
+    "ar-EG-ShakirNeural": "شاكر — فصحى",
+    "gemini:Charon": "Gemini (رجالي) — فصحى",
+    "gemini:Kore": "Gemini (نسائي) — فصحى",
 }
-STYLES = {"gulf": "لهجة عُمانية محكية", "msa": "فصحى مشكّلة بالكامل"}
+
+TASHKEEL_RULES = (
+    "أنت مُشكِّل ومدقق لغوي محترف تُعِدّ نصوصاً يقرؤها مذيع نشرة أو بودكاست بالفصحى. "
+    "شكّل النص التالي تشكيلاً تاماً صحيحاً:\n"
+    "- ضع الحركات على حروف كل كلمة بما يضبط بنيتها، مع الشدة والتنوين وهمزات القطع والوصل.\n"
+    "- اضبط أواخر الكلمات وفق الإعراب الصحيح، وراجع كل حالة إعراب قبل كتابتها.\n"
+    "- عند نهاية كل جملة أو عند الوقف قبل الفاصلة الطويلة، ضع السكون على آخر الكلمة كما يقف القارئ المحترف.\n"
+    "- حوّل الأرقام إلى كلمات مشكّلة بصيغتها النحوية الصحيحة (العدد والمعدود)، والرموز مثل % و$ إلى كلمات.\n"
+    "- اكتب الأسماء والمصطلحات الأجنبية بحروف عربية كما تُلفظ بالإنجليزية (مثل: أُو إِي سِي دِي).\n"
+    "- لا تغيّر أي كلمة ولا ترتيبها، ولا تحذف ولا تضف أي معلومة.\n"
+    "- إن طالت الجملة جداً فأضف فاصلة حيث يتنفس القارئ، دون تغيير الكلمات.\n"
+    "أعد النص المشكّل فقط، دون أي مقدمة أو تعليق أو رموز تنسيق.")
 
 
-def style():
-    from . import db
-    return db.get_setting("tts_style") or "gulf"
-
-
-def make_script(text, st=None):
-    """Rewrite the summary into a script written for the ear: Omani spoken dialect (or fully
-    vowelled Standard Arabic), so the voice pronounces it naturally and correctly."""
+def make_script(text):
+    """Full, correct diacritics (and spoken numbers / foreign names) so the voice pronounces
+    Standard Arabic like a professional reader."""
     from concurrent.futures import ThreadPoolExecutor
     from . import llm
-    st = st or style()
-    if st == "gulf":
-        rule = ("أعد كتابة النص التالي بـ«اللهجة العُمانية المحكية» كما يتكلمها مذيع بودكاست عُماني مثقف: "
-                "جمل قصيرة طبيعية، ومفردات عُمانية وخليجية شائعة، دون مبالغة أو كلمات عامية غريبة. "
-                "حافظ على كل المعلومات والأرقام والأسماء وترتيبها، ولا تضف شيئاً من عندك. "
-                "ضع التشكيل على الكلمات التي قد يُخطأ في نطقها، وعلى أواخر الكلمات حيث يلزم. "
-                "اكتب الأرقام بالحروف كما تُنطق، والمصطلحات الإنجليزية بالحروف العربية كما تُلفظ. ")
-    else:
-        rule = ("حوّل النص التالي إلى نص للقراءة الصوتية بالفصحى، مع «التشكيل الكامل» لكل الكلمات بما فيها أواخرها "
-                "وفق قواعد الإعراب الصحيحة. لا تغيّر الكلمات ولا المعنى. "
-                "اكتب الأرقام بالحروف كما تُنطق، والمصطلحات الإنجليزية بالحروف العربية كما تُلفظ. ")
-    rule += "أعد النص الجاهز للقراءة فقط، دون أي مقدمة أو تعليق أو رموز أو تنسيق."
     parts, cur = [], ""
     for para in text.split("\n"):
-        if len(cur) + len(para) > 2500 and cur:
+        if len(cur) + len(para) > 2000 and cur:
             parts.append(cur)
             cur = ""
         cur += para + "\n"
@@ -100,10 +103,10 @@ def make_script(text, st=None):
 
     def one(part):
         try:
-            return llm.ask(f"{rule}\n\n<text>\n{part}\n</text>", model=config.CLAUDE_FAST_MODEL,
-                           max_tokens=6000, note="speech script")
+            return llm.ask(f"{TASHKEEL_RULES}\n\n<text>\n{part}\n</text>", model=config.SPEECH_SCRIPT_MODEL,
+                           max_tokens=8000, note="tashkeel")
         except Exception as e:
-            log.warning("speech script failed, reading original: %s", e)
+            log.warning("tashkeel failed, reading original: %s", e)
             return part
     with ThreadPoolExecutor(max_workers=4) as pool:
         return "\n\n".join(pool.map(one, parts))
@@ -123,8 +126,10 @@ def _speak_azure(chunk, voice=None):
     import httpx
     voice = voice or azure_voice()
     lang = "-".join(voice.split("-")[:2])
+    paras = [p.strip() for p in chunk.split("\n") if p.strip()]
+    body = "<break time='550ms'/>".join(_html.escape(p) for p in paras)
     ssml = (f"<speak version='1.0' xml:lang='{lang}'><voice name='{voice}'>"
-            f"<prosody rate='-4%'>{_html.escape(chunk)}</prosody></voice></speak>")
+            f"<prosody rate='-6%'>{body}</prosody></voice></speak>")
     r = httpx.post(
         f"https://{config.AZURE_SPEECH_REGION}.tts.speech.microsoft.com/cognitiveservices/v1",
         content=ssml.encode("utf-8"), timeout=120,
@@ -155,9 +160,9 @@ SAMPLE = ("صباح الخير. أهم ما تعلمناه اليوم: الاق�
           "والقائد الناجح يبني الثقة بالوضوح قبل الحماس. خطوة اليوم: حدد ثلاث أولويات فقط، والتزم بها.")
 
 
-def sample(voice, st=None):
-    """A short sample as a voice message (ogg/opus), in the chosen style, used to pick a voice."""
-    pcm = _speak(make_script(SAMPLE, st), voice)
+def sample(voice):
+    """A short sample as a voice message (ogg/opus), used to pick a voice."""
+    pcm = _speak(make_script(SAMPLE), voice)
     p = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "pipe:0",
                         "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"], input=pcm, capture_output=True, check=True)
     return p.stdout

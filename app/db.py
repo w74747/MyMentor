@@ -145,6 +145,14 @@ def init():
     with conn() as c:
         c.execute(SCHEMA)
     _group_old_digests()
+    _speech_migration()
+
+
+def _speech_migration():
+    if get_setting("speech_version") != "msa-tashkeel":   # once: drop dialect-era audio and voice choice
+        q("DELETE FROM settings WHERE key IN ('tts_style', 'tts_voice')")
+        q("DELETE FROM audio")
+        set_setting("speech_version", "msa-tashkeel")
 
 
 def _group_old_digests():
