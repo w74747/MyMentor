@@ -133,11 +133,22 @@ def _el_headers():
     return {"xi-api-key": config.ELEVENLABS_API_KEY}
 
 
+def _el_error(r):
+    """Readable reason from an ElevenLabs error response (e.g. a key missing a permission)."""
+    try:
+        d = r.json().get("detail")
+        msg = d.get("message") if isinstance(d, dict) else str(d)
+    except Exception:
+        msg = r.text[:200]
+    return f"ElevenLabs {r.status_code}: {msg}"
+
+
 def eleven_voices():
     """Voices in the owner's ElevenLabs account ("My Voices"), Arabic first."""
     import httpx
     r = httpx.get(f"{_EL}/v2/voices", headers=_el_headers(), params={"page_size": 100}, timeout=30)
-    r.raise_for_status()
+    if r.status_code >= 400:
+        raise RuntimeError(_el_error(r))
     out = []
     for v in r.json().get("voices", []):
         langs = {(x.get("language") or "") for x in v.get("verified_languages") or []}
@@ -177,11 +188,10 @@ def _speak_eleven(chunk, voice_id, prev="", nxt=""):
     if nxt:
         body["next_text"] = nxt[:500]
     r = httpx.post(f"{_EL}/v1/text-to-speech/{voice_id}", headers=_el_headers(), json=body, timeout=180)
-    if r.status_code == 401:
-        raise RuntimeError("مفتاح ElevenLabs غير صالح (401). تحقق من ELEVENLABS_API_KEY.")
     if r.status_code == 402 or "quota" in r.text.lower():
         raise RuntimeError("نفد رصيد الأحرف في ElevenLabs لهذا الشهر.")
-    r.raise_for_status()
+    if r.status_code >= 400:
+        raise RuntimeError(_el_error(r))
     costs.record_units("elevenlabs", len(chunk), 0.0, "tts characters")
     return _mp3_to_pcm(r.content)
 
