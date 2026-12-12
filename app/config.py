@@ -36,15 +36,9 @@ PORT = int(os.environ.get("PORT", "8080"))
 APP_URL = os.environ.get("APP_URL", "") or (
     f"https://{os.environ['RAILWAY_PUBLIC_DOMAIN']}" if os.environ.get("RAILWAY_PUBLIC_DOMAIN") else "")
 TTS_MODEL = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts")
-# Azure Speech: steady neural voices with real Gulf accents; 0.5M characters free per month (F0)
-AZURE_SPEECH_KEY = os.environ.get("AZURE_SPEECH_KEY", "")
-AZURE_SPEECH_REGION = os.environ.get("AZURE_SPEECH_REGION", "uaenorth")
-AZURE_VOICE = os.environ.get("AZURE_VOICE", "ar-SA-HamedNeural")
 # ElevenLabs: most natural Arabic voices (native Gulf / Saudi narrators from the Voice Library)
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
 ELEVEN_MODEL = os.environ.get("ELEVEN_MODEL", "eleven_multilingual_v2")
-# model that adds full, correct diacritics (tashkeel) before speech; quality matters more than cost here
-SPEECH_SCRIPT_MODEL = os.environ.get("SPEECH_SCRIPT_MODEL", "claude-sonnet-5-5")
 TTS_VOICE = os.environ.get("TTS_VOICE", "Charon")
 
 # --- Models ---

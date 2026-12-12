@@ -413,7 +413,7 @@ async def cmd_status(update: Update, ctx):
     h, m = await asyncio.to_thread(_digest_time)
     keys = {"Claude": config.ANTHROPIC_API_KEY, "YouTube": config.YOUTUBE_API_KEY, "Gemini": config.GEMINI_API_KEY,
             "TranscriptAPI": config.TRANSCRIPT_API_KEY, "Exa": config.EXA_API_KEY, "Jina": config.JINA_API_KEY,
-            "Azure Speech": config.AZURE_SPEECH_KEY, "ElevenLabs": config.ELEVENLABS_API_KEY}
+            "ElevenLabs": config.ELEVENLABS_API_KEY}
     today = await asyncio.to_thread(costs.spent_today)
     lines = [f"⏰ الملخص اليومي: {h:02d}:{m:02d} ({config.TIMEZONE})" + (" · بخصم الدفعات 50%" if config.USE_BATCH else ""),
              f"🤖 الوكلاء: {sum(a['active'] for a in agents)} نشط من {len(agents)} · المواضيع: {len({a['topic'] for a in agents})}",
@@ -463,7 +463,7 @@ _voice_names: dict = {}
 def _voice_label(v):
     if v.startswith("eleven:"):
         return _voice_names.get(v, "ElevenLabs")
-    return tts.AZURE_VOICES.get(v, v)
+    return tts.GEMINI_VOICES.get(v, v)
 
 
 def _voice_menu(cur_voice, voices):
@@ -485,10 +485,8 @@ def _voice_choices():
             key = f"eleven:{v['id']}"
             _voice_names[key] = v["name"] + (f" — {v['accent']}" if v["accent"] else "")
             voices.append((key, _voice_names[key]))
-    elif config.AZURE_SPEECH_KEY:
-        voices = list(tts.AZURE_VOICES.items())
     else:
-        voices = [(k, n) for k, n in tts.AZURE_VOICES.items() if k.startswith("gemini:")]
+        voices = list(tts.GEMINI_VOICES.items())
     return voices
 
 
@@ -564,7 +562,7 @@ async def on_button(update: Update, ctx):
             await qr.answer(f"تعذر: {e}"[:190], show_alert=True)
     elif data.startswith("vs:"):
         voice = data[3:]
-        if voice not in tts.AZURE_VOICES and not voice.startswith("eleven:"):
+        if voice not in tts.GEMINI_VOICES and not voice.startswith("eleven:"):
             await qr.answer()
             return
         await qr.answer("جاري تجهيز العينة… ثوانٍ")
@@ -578,7 +576,7 @@ async def on_button(update: Update, ctx):
                                      "اعتمد هذا الصوت ✅", callback_data=f"vset:{voice}")]]))
     elif data.startswith("vset:"):
         voice = data[5:]
-        if voice in tts.AZURE_VOICES or voice.startswith("eleven:"):
+        if voice in tts.GEMINI_VOICES or voice.startswith("eleven:"):
             await asyncio.to_thread(db.set_setting, "tts_voice", voice)
             await qr.answer("تم")
             await qr.message.reply_text(f"✅ صار صوت القراءة: {_voice_label(voice)}.\nيُطبَّق على الملخصات التي لم يُولَّد صوتها بعد.")

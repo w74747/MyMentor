@@ -1,4 +1,4 @@
-"""Text-to-speech for the app: ElevenLabs (main) / Azure / Gemini → MP3 + waveform peaks. Generated only when you first
+"""Text-to-speech for the app: ElevenLabs (main) / Gemini (fallback) → MP3 + waveform peaks. Generated only when you first
 press play, then stored, so you never pay twice for the same summary."""
 import base64
 import logging
@@ -63,28 +63,10 @@ def _pcm_from(data):
     return data
 
 
-AZURE_VOICES = {
-    "ar-SA-HamedNeural": "حامد — فصحى (موصى به)",
-    "ar-SA-ZariyahNeural": "زارية — فصحى",
-    "ar-OM-AbdullahNeural": "عبدالله — فصحى",
-    "ar-OM-AyshaNeural": "عائشة — فصحى",
-    "ar-AE-HamdanNeural": "حمدان — فصحى",
-    "ar-EG-ShakirNeural": "شاكر — فصحى",
-    "gemini:Charon": "Gemini (رجالي) — فصحى",
-    "gemini:Kore": "Gemini (نسائي) — فصحى",
+GEMINI_VOICES = {
+    "gemini:Charon": "Gemini (رجالي) — احتياطي",
+    "gemini:Kore": "Gemini (نسائي) — احتياطي",
 }
-
-TASHKEEL_RULES = (
-    "أنت مُشكِّل ومدقق لغوي محترف تُعِدّ نصوصاً يقرؤها مذيع نشرة أو بودكاست بالفصحى. "
-    "شكّل النص التالي تشكيلاً تاماً صحيحاً:\n"
-    "- ضع الحركات على حروف كل كلمة بما يضبط بنيتها، مع الشدة والتنوين وهمزات القطع والوصل.\n"
-    "- اضبط أواخر الكلمات وفق الإعراب الصحيح، وراجع كل حالة إعراب قبل كتابتها.\n"
-    "- عند نهاية كل جملة أو عند الوقف قبل الفاصلة الطويلة، ضع السكون على آخر الكلمة كما يقف القارئ المحترف.\n"
-    "- حوّل الأرقام إلى كلمات مشكّلة بصيغتها النحوية الصحيحة (العدد والمعدود)، والرموز مثل % و$ إلى كلمات.\n"
-    "- اكتب الأسماء والمصطلحات الأجنبية بحروف عربية كما تُلفظ بالإنجليزية (مثل: أُو إِي سِي دِي).\n"
-    "- لا تغيّر أي كلمة ولا ترتيبها، ولا تحذف ولا تضف أي معلومة.\n"
-    "- إن طالت الجملة جداً فأضف فاصلة حيث يتنفس القارئ، دون تغيير الكلمات.\n"
-    "أعد النص المشكّل فقط، دون أي مقدمة أو تعليق أو رموز تنسيق.")
 
 
 LIGHT_RULES = (
@@ -104,14 +86,10 @@ def style():
 
 def make_script(text, voice=None):
     """Prepare text for the ear. ElevenLabs/Gemini read plain Arabic well from context, so they get light
-    preparation (spoken numbers, foreign names) — or Gulf dialect if chosen; Azure gets full diacritics."""
+    preparation (spoken numbers, foreign names) — or Gulf dialect if chosen."""
     from concurrent.futures import ThreadPoolExecutor
     from . import llm
-    voice = voice or current_voice()
-    if voice.startswith("eleven:") or voice.startswith("gemini:"):
-        rules, model = (GULF_RULES if style() == "gulf" else LIGHT_RULES), config.CLAUDE_FAST_MODEL
-    else:
-        rules, model = TASHKEEL_RULES, config.SPEECH_SCRIPT_MODEL
+    rules, model = (GULF_RULES if style() == "gulf" else LIGHT_RULES), config.CLAUDE_FAST_MODEL
     parts, cur = [], ""
     for para in text.split("\n"):
         if len(cur) + len(para) > 2000 and cur:
@@ -132,26 +110,19 @@ def make_script(text, voice=None):
 
 
 def provider():
-    if config.ELEVENLABS_API_KEY:
-        return "eleven"
-    return "azure" if config.AZURE_SPEECH_KEY else "gemini"
+    return "eleven" if config.ELEVENLABS_API_KEY else "gemini"
 
 
 def current_voice():
     from . import db
     v = db.get_setting("tts_voice")
-    if v and (not v.startswith("eleven:") or config.ELEVENLABS_API_KEY):
+    if v and (v.startswith("gemini:") or (v.startswith("eleven:") and config.ELEVENLABS_API_KEY)):
         return v
     if provider() == "eleven":
         voices = eleven_voices()
         if voices:
             return f"eleven:{voices[0]['id']}"
-    if provider() == "azure":
-        return config.AZURE_VOICE
     return f"gemini:{config.TTS_VOICE}"
-
-
-azure_voice = current_voice   # backwards compatible name
 
 
 # ---------- ElevenLabs ----------
@@ -215,40 +186,14 @@ def _speak_eleven(chunk, voice_id, prev="", nxt=""):
     return _mp3_to_pcm(r.content)
 
 
-def _speak_azure(chunk, voice=None):
-    import html as _html
-    import httpx
-    voice = voice or azure_voice()
-    lang = "-".join(voice.split("-")[:2])
-    paras = [p.strip() for p in chunk.split("\n") if p.strip()]
-    body = "<break time='550ms'/>".join(_html.escape(p) for p in paras)
-    ssml = (f"<speak version='1.0' xml:lang='{lang}'><voice name='{voice}'>"
-            f"<prosody rate='-6%'>{body}</prosody></voice></speak>")
-    r = httpx.post(
-        f"https://{config.AZURE_SPEECH_REGION}.tts.speech.microsoft.com/cognitiveservices/v1",
-        content=ssml.encode("utf-8"), timeout=120,
-        headers={"Ocp-Apim-Subscription-Key": config.AZURE_SPEECH_KEY,
-                 "Content-Type": "application/ssml+xml; charset=utf-8",
-                 "X-Microsoft-OutputFormat": "raw-24khz-16bit-mono-pcm", "User-Agent": "MyMentor"})
-    if r.status_code == 401:
-        raise RuntimeError("مفتاح Azure Speech غير صالح (401). تحقق من AZURE_SPEECH_KEY و AZURE_SPEECH_REGION.")
-    r.raise_for_status()
-    costs.record_units("azure-speech", len(chunk), 0.0, "tts characters")
-    return r.content
-
-
 def _speak(chunk, voice=None, prev="", nxt=""):
     voice = voice or current_voice()
     try:
         if voice.startswith("eleven:"):
             return _speak_eleven(chunk, voice.split(":", 1)[1], prev, nxt)
-        if voice.startswith("gemini:"):
-            return _speak_gemini(chunk, voice.split(":", 1)[1])
-        return _speak_azure(chunk, voice)
+        return _speak_gemini(chunk, voice.split(":", 1)[1] if ":" in voice else None)
     except Exception as e:
         log.warning("tts %s failed (%s); trying fallback", voice, e)
-        if config.AZURE_SPEECH_KEY and not voice.startswith("ar-"):
-            return _speak_azure(chunk, config.AZURE_VOICE)
         if config.GEMINI_API_KEY and not voice.startswith("gemini:"):
             return _speak_gemini(chunk)
         raise
@@ -311,7 +256,7 @@ def to_mp3(pcm):
 def synthesize(text):
     """Return (mp3_bytes, duration_seconds, peaks)."""
     from concurrent.futures import ThreadPoolExecutor
-    if not (config.ELEVENLABS_API_KEY or config.AZURE_SPEECH_KEY or config.GEMINI_API_KEY):
+    if not (config.ELEVENLABS_API_KEY or config.GEMINI_API_KEY):
         raise RuntimeError("لا يوجد مزوّد صوت: أضف ELEVENLABS_API_KEY")
     voice = current_voice()
     text = make_script(clean_for_speech(text), voice)

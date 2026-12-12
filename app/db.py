@@ -153,6 +153,9 @@ def _speech_migration():
         q("DELETE FROM settings WHERE key IN ('tts_style', 'tts_voice')")
         q("DELETE FROM audio")
         set_setting("speech_version", "eleven-1")
+    q("DELETE FROM usage WHERE provider='azure-speech'")
+    if (get_setting("tts_voice") or "").startswith("ar-"):
+        q("DELETE FROM settings WHERE key='tts_voice'")
 
 
 def _group_old_digests():
