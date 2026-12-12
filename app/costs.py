@@ -107,7 +107,7 @@ def over_budget():
 
 # ---------- balances ----------
 PROVIDERS = {"anthropic": "Anthropic (Claude)", "transcriptapi": "TranscriptAPI",
-             "exa": "Exa", "gemini": "Gemini", "azure-speech": "Azure Speech"}
+             "exa": "Exa", "gemini": "Gemini", "azure-speech": "Azure Speech", "elevenlabs": "ElevenLabs"}
 
 
 def set_balance(provider, amount):
@@ -146,7 +146,7 @@ def report():
         extra = ""
         if r["provider"] == "transcriptapi":
             extra = f" · {int(r['units'])} رصيد"
-        elif r["provider"] == "azure-speech":
+        elif r["provider"] in ("azure-speech", "elevenlabs"):
             extra = f" · {int(r['units']):,} حرف"
         elif r["provider"] == "anthropic" and r["units"]:
             extra = f" · {int(r['units'])} بحث ويب"
@@ -156,6 +156,11 @@ def report():
     az = db.spend_since(month_start.astimezone(timezone.utc), "azure-speech")
     if int(az["u"]):
         lines.append(f"🔊 الصوت هذا الشهر: {int(az['u']):,} حرف من 500,000 مجاناً في Azure")
+    if config.ELEVENLABS_API_KEY:
+        from . import tts
+        u = tts.eleven_usage()
+        if u and u[1]:
+            lines.append(f"🎙️ ElevenLabs: استُخدم {u[0]:,} من {u[1]:,} حرف هذا الشهر (المتبقي {u[1] - u[0]:,})")
     lines += ["", "الرصيد المتبقي التقديري:"]
     any_bal = False
     for p, label in PROVIDERS.items():

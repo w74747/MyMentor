@@ -1,4 +1,4 @@
-"""Text-to-speech for the app: Gemini TTS → MP3 + waveform peaks. Generated only when you first
+"""Text-to-speech for the app: ElevenLabs (main) / Azure / Gemini → MP3 + waveform peaks. Generated only when you first
 press play, then stored, so you never pay twice for the same summary."""
 import base64
 import logging
@@ -87,11 +87,31 @@ TASHKEEL_RULES = (
     "أعد النص المشكّل فقط، دون أي مقدمة أو تعليق أو رموز تنسيق.")
 
 
-def make_script(text):
-    """Full, correct diacritics (and spoken numbers / foreign names) so the voice pronounces
-    Standard Arabic like a professional reader."""
+LIGHT_RULES = (
+    "جهّز النص التالي ليُقرأ بصوت مذيع بودكاست بالفصحى. لا تغيّر الكلمات ولا المعنى ولا الترتيب، ولا تضف التشكيل، "
+    "إلا على كلمة قد يُخطأ في نطقها فعلاً. فقط: اكتب الأرقام والنسب والرموز كلمات كما تُنطق بصيغتها الصحيحة، "
+    "واكتب الأسماء والمصطلحات الأجنبية بحروف عربية كما تُلفظ، واحذف الرموز والتنسيق. أعد النص الجاهز فقط.")
+GULF_RULES = (
+    "أعد كتابة النص التالي بلهجة خليجية محكية طبيعية كما يتكلمها مذيع بودكاست خليجي مثقف، بجمل قصيرة، "
+    "دون مبالغة أو كلمات عامية غريبة. حافظ على كل المعلومات والأرقام والأسماء وترتيبها ولا تضف شيئاً. "
+    "اكتب الأرقام كلمات كما تُنطق، والمصطلحات الأجنبية بحروف عربية كما تُلفظ. أعد النص الجاهز فقط.")
+
+
+def style():
+    from . import db
+    return db.get_setting("tts_style") or "msa"
+
+
+def make_script(text, voice=None):
+    """Prepare text for the ear. ElevenLabs/Gemini read plain Arabic well from context, so they get light
+    preparation (spoken numbers, foreign names) — or Gulf dialect if chosen; Azure gets full diacritics."""
     from concurrent.futures import ThreadPoolExecutor
     from . import llm
+    voice = voice or current_voice()
+    if voice.startswith("eleven:") or voice.startswith("gemini:"):
+        rules, model = (GULF_RULES if style() == "gulf" else LIGHT_RULES), config.CLAUDE_FAST_MODEL
+    else:
+        rules, model = TASHKEEL_RULES, config.SPEECH_SCRIPT_MODEL
     parts, cur = [], ""
     for para in text.split("\n"):
         if len(cur) + len(para) > 2000 and cur:
@@ -103,22 +123,96 @@ def make_script(text):
 
     def one(part):
         try:
-            return llm.ask(f"{TASHKEEL_RULES}\n\n<text>\n{part}\n</text>", model=config.SPEECH_SCRIPT_MODEL,
-                           max_tokens=8000, note="tashkeel")
+            return llm.ask(f"{rules}\n\n<text>\n{part}\n</text>", model=model, max_tokens=8000, note="speech script")
         except Exception as e:
-            log.warning("tashkeel failed, reading original: %s", e)
+            log.warning("speech script failed, reading original: %s", e)
             return part
     with ThreadPoolExecutor(max_workers=4) as pool:
         return "\n\n".join(pool.map(one, parts))
 
 
 def provider():
+    if config.ELEVENLABS_API_KEY:
+        return "eleven"
     return "azure" if config.AZURE_SPEECH_KEY else "gemini"
 
 
-def azure_voice():
+def current_voice():
     from . import db
-    return db.get_setting("tts_voice") or config.AZURE_VOICE
+    v = db.get_setting("tts_voice")
+    if v and (not v.startswith("eleven:") or config.ELEVENLABS_API_KEY):
+        return v
+    if provider() == "eleven":
+        voices = eleven_voices()
+        if voices:
+            return f"eleven:{voices[0]['id']}"
+    if provider() == "azure":
+        return config.AZURE_VOICE
+    return f"gemini:{config.TTS_VOICE}"
+
+
+azure_voice = current_voice   # backwards compatible name
+
+
+# ---------- ElevenLabs ----------
+_EL = "https://api.elevenlabs.io"
+
+
+def _el_headers():
+    return {"xi-api-key": config.ELEVENLABS_API_KEY}
+
+
+def eleven_voices():
+    """Voices in the owner's ElevenLabs account ("My Voices"), Arabic first."""
+    import httpx
+    r = httpx.get(f"{_EL}/v2/voices", headers=_el_headers(), params={"page_size": 100}, timeout=30)
+    r.raise_for_status()
+    out = []
+    for v in r.json().get("voices", []):
+        langs = {(x.get("language") or "") for x in v.get("verified_languages") or []}
+        labels = v.get("labels") or {}
+        arabic = "ar" in langs or "arabic" in (labels.get("language", "") + labels.get("accent", "") + v.get("name", "")).lower()
+        out.append({"id": v["voice_id"], "name": v.get("name", ""), "arabic": arabic,
+                    "accent": labels.get("accent", "")})
+    out.sort(key=lambda x: not x["arabic"])
+    return out
+
+
+def eleven_usage():
+    """(used, limit, reset_unix) characters on the ElevenLabs plan, or None."""
+    import httpx
+    try:
+        r = httpx.get(f"{_EL}/v1/user/subscription", headers=_el_headers(), timeout=20)
+        r.raise_for_status()
+        j = r.json()
+        return j.get("character_count"), j.get("character_limit"), j.get("next_character_count_reset_unix")
+    except Exception as e:
+        log.info("eleven usage unavailable: %s", e)
+        return None
+
+
+def _mp3_to_pcm(mp3):
+    p = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-f", "s16le", "-ar", str(RATE), "-ac", "1",
+                        "pipe:1"], input=mp3, capture_output=True, check=True)
+    return p.stdout
+
+
+def _speak_eleven(chunk, voice_id, prev="", nxt=""):
+    import httpx
+    body = {"text": chunk, "model_id": config.ELEVEN_MODEL,
+            "voice_settings": {"stability": 0.55, "similarity_boost": 0.8, "style": 0.15, "use_speaker_boost": True}}
+    if prev:
+        body["previous_text"] = prev[-500:]
+    if nxt:
+        body["next_text"] = nxt[:500]
+    r = httpx.post(f"{_EL}/v1/text-to-speech/{voice_id}", headers=_el_headers(), json=body, timeout=180)
+    if r.status_code == 401:
+        raise RuntimeError("مفتاح ElevenLabs غير صالح (401). تحقق من ELEVENLABS_API_KEY.")
+    if r.status_code == 402 or "quota" in r.text.lower():
+        raise RuntimeError("نفد رصيد الأحرف في ElevenLabs لهذا الشهر.")
+    r.raise_for_status()
+    costs.record_units("elevenlabs", len(chunk), 0.0, "tts characters")
+    return _mp3_to_pcm(r.content)
 
 
 def _speak_azure(chunk, voice=None):
@@ -143,17 +237,21 @@ def _speak_azure(chunk, voice=None):
     return r.content
 
 
-def _speak(chunk, voice=None):
-    voice = voice or (azure_voice() if provider() == "azure" else f"gemini:{config.TTS_VOICE}")
-    if voice.startswith("gemini:"):
-        return _speak_gemini(chunk, voice.split(":", 1)[1])
+def _speak(chunk, voice=None, prev="", nxt=""):
+    voice = voice or current_voice()
     try:
+        if voice.startswith("eleven:"):
+            return _speak_eleven(chunk, voice.split(":", 1)[1], prev, nxt)
+        if voice.startswith("gemini:"):
+            return _speak_gemini(chunk, voice.split(":", 1)[1])
         return _speak_azure(chunk, voice)
     except Exception as e:
-        if not config.GEMINI_API_KEY:
-            raise
-        log.warning("azure tts failed, falling back to gemini: %s", e)
-        return _speak_gemini(chunk)
+        log.warning("tts %s failed (%s); trying fallback", voice, e)
+        if config.AZURE_SPEECH_KEY and not voice.startswith("ar-"):
+            return _speak_azure(chunk, config.AZURE_VOICE)
+        if config.GEMINI_API_KEY and not voice.startswith("gemini:"):
+            return _speak_gemini(chunk)
+        raise
 
 
 SAMPLE = ("صباح الخير. أهم ما تعلمناه اليوم: الاقتصاد العالمي يتحسن، لكن هوامش الأمان ما زالت ضعيفة، "
@@ -162,7 +260,7 @@ SAMPLE = ("صباح الخير. أهم ما تعلمناه اليوم: الاق�
 
 def sample(voice):
     """A short sample as a voice message (ogg/opus), used to pick a voice."""
-    pcm = _speak(make_script(SAMPLE), voice)
+    pcm = _speak(make_script(SAMPLE, voice), voice)
     p = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "pipe:0",
                         "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"], input=pcm, capture_output=True, check=True)
     return p.stdout
@@ -212,12 +310,19 @@ def to_mp3(pcm):
 
 def synthesize(text):
     """Return (mp3_bytes, duration_seconds, peaks)."""
-    if not config.GEMINI_API_KEY and not config.AZURE_SPEECH_KEY:
-        raise RuntimeError("لا يوجد مزوّد صوت: أضف AZURE_SPEECH_KEY أو GEMINI_API_KEY")
     from concurrent.futures import ThreadPoolExecutor
-    text = make_script(clean_for_speech(text))
-    with ThreadPoolExecutor(max_workers=4) as pool:      # chunks in parallel, joined in order
-        pcm = b"".join(pool.map(_speak, _chunks(text)))
+    if not (config.ELEVENLABS_API_KEY or config.AZURE_SPEECH_KEY or config.GEMINI_API_KEY):
+        raise RuntimeError("لا يوجد مزوّد صوت: أضف ELEVENLABS_API_KEY")
+    voice = current_voice()
+    text = make_script(clean_for_speech(text), voice)
+    if voice.startswith("eleven:"):
+        # sequential, each chunk told what comes before/after → one continuous, consistent narration
+        chunks = _chunks(text, size=2400)
+        pcm = b"".join(_speak(c, voice, chunks[i - 1] if i else "", chunks[i + 1] if i + 1 < len(chunks) else "")
+                       for i, c in enumerate(chunks))
+    else:
+        with ThreadPoolExecutor(max_workers=4) as pool:      # chunks in parallel, joined in order
+            pcm = b"".join(pool.map(lambda c: _speak(c, voice), _chunks(text)))
     samples = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16)
     return to_mp3(pcm), len(samples) / RATE, peaks_from(samples)
 
@@ -227,3 +332,18 @@ def mp3_to_voice(mp3):
     p = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-c:a", "libopus", "-b:a", "32k",
                         "-ac", "1", "-f", "ogg", "pipe:1"], input=mp3, capture_output=True, check=True)
     return p.stdout
+
+
+def edition_script(e):
+    """The day's audio: a ~4-minute podcast-style episode written from the brief and topic digests."""
+    from . import llm
+    body = (e["brief"] or "") + "\n\n" + "\n\n".join(f"### {d['topic']}\n{d['text']}" for d in e["digests"])
+    try:
+        return llm.ask(
+            "اكتب نص حلقة صوتية قصيرة بأسلوب بودكاست يومي اسمه «مرشدي»، مدتها نحو 4 دقائق (450 إلى 550 كلمة)، "
+            "يقرؤها مذيع واحد بالفصحى السلسة: تحية قصيرة، ثم أهم الدروس من كل موضوع بترتيب منطقي وانتقالات طبيعية بين "
+            "المواضيع، ثم «خطوة اليوم» وختام قصير. لا روابط ولا أرقام مصادر ولا عناوين ولا رموز، فقط الكلام المنطوق.\n\n"
+            f"<material>\n{body[:30000]}\n</material>", model=config.CLAUDE_MAIN_MODEL, max_tokens=2500, note="episode script")
+    except Exception as ex:
+        log.warning("episode script failed: %s", ex)
+        return body

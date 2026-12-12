@@ -143,9 +143,7 @@ def _speech_text(kind, ref_id):
     e = db.get_edition(ref_id)
     if not e:
         return None
-    parts = [e["brief"]] if e["brief"] else []
-    parts += [f"موضوع {d['topic']}.\n{d['text']}" for d in e["digests"]]
-    return "\n\n".join(parts)
+    return tts.edition_script(e)
 
 
 async def _make_audio(kind, ref_id):

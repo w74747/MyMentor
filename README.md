@@ -27,7 +27,8 @@
 | `DAILY_BUDGET_USD` | اختياري | السقف اليومي للإنفاق (افتراضي 0.6$)، ويُعدّل من البوت بـ /budget |
 | `USE_BATCH` | اختياري | `true` افتراضياً: التشغيل الليلي عبر Batch API بخصم 50% |
 | `GEMINI_PAID` | اختياري | ضعه `false` إن كان مفتاح Gemini على الخطة المجانية، ليُحسب إنفاقه صفراً |
-| `AZURE_SPEECH_KEY` | موصى به | من مورد Speech في portal.azure.com (الخطة F0 المجانية: 0.5 مليون حرف شهرياً) |
+| `ELEVENLABS_API_KEY` | موصى به | صوت القراءة الرئيسي (أصوات عربية طبيعية من Voice Library)؛ تُختار الأصوات بالأمر /voice |
+| `AZURE_SPEECH_KEY` | احتياطي | من مورد Speech في portal.azure.com (الخطة F0 المجانية: 0.5 مليون حرف شهرياً) |
 | `AZURE_SPEECH_REGION` | مع المفتاح | منطقة المورد، مثل `uaenorth` |
 | `TTS_VOICE` | اختياري | صوت Gemini الاحتياطي (افتراضي Charon). صوت Azure يُختار من البوت بالأمر /voice |
 

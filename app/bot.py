@@ -43,7 +43,7 @@ HELP = """أنا مرشدك الذكي 🤖
 /pause رقم · /resume رقم · /remove رقم
 /knowledge رقم — ما تعلمه الوكيل
 
-🔊 /voice — اختيار صوت القراءة بالفصحى مع عينة
+🔊 /voice — اختيار صوت القراءة (ElevenLabs) والأسلوب: فصحى أو خليجي
 
 💰 التكلفة:
 /cost — تقرير الإنفاق والرصيد المتبقي
@@ -413,7 +413,7 @@ async def cmd_status(update: Update, ctx):
     h, m = await asyncio.to_thread(_digest_time)
     keys = {"Claude": config.ANTHROPIC_API_KEY, "YouTube": config.YOUTUBE_API_KEY, "Gemini": config.GEMINI_API_KEY,
             "TranscriptAPI": config.TRANSCRIPT_API_KEY, "Exa": config.EXA_API_KEY, "Jina": config.JINA_API_KEY,
-            "Azure Speech": config.AZURE_SPEECH_KEY}
+            "Azure Speech": config.AZURE_SPEECH_KEY, "ElevenLabs": config.ELEVENLABS_API_KEY}
     today = await asyncio.to_thread(costs.spent_today)
     lines = [f"⏰ الملخص اليومي: {h:02d}:{m:02d} ({config.TIMEZONE})" + (" · بخصم الدفعات 50%" if config.USE_BATCH else ""),
              f"🤖 الوكلاء: {sum(a['active'] for a in agents)} نشط من {len(agents)} · المواضيع: {len({a['topic'] for a in agents})}",
@@ -457,19 +457,59 @@ async def cmd_budget(update: Update, ctx):
     await update.message.reply_text(f"✅ السقف اليومي الآن {v:.2f}$." if v > 0 else "✅ أُلغي السقف اليومي.")
 
 
-def _voice_menu(cur_voice):
-    rows = [[InlineKeyboardButton(("✅ " if v == cur_voice else "🔊 ") + name, callback_data=f"vs:{v}")]
-            for v, name in tts.AZURE_VOICES.items() if config.AZURE_SPEECH_KEY or v.startswith("gemini:")]
+_voice_names: dict = {}
+
+
+def _voice_label(v):
+    if v.startswith("eleven:"):
+        return _voice_names.get(v, "ElevenLabs")
+    return tts.AZURE_VOICES.get(v, v)
+
+
+def _voice_menu(cur_voice, voices):
+    st = tts.style()
+    rows = []
+    if config.ELEVENLABS_API_KEY:
+        rows.append([InlineKeyboardButton(("✅ " if st == k else "") + n, callback_data=f"vst:{k}")
+                     for k, n in (("msa", "فصحى"), ("gulf", "لهجة خليجية"))])
+    for v, name in voices:
+        rows.append([InlineKeyboardButton(("✅ " if v == cur_voice else "🔊 ") + name, callback_data=f"vs:{v}")])
     rows.append([InlineKeyboardButton("🔄 أعد توليد الأصوات السابقة بالإعداد الحالي", callback_data="vclear")])
     return InlineKeyboardMarkup(rows)
 
 
+def _voice_choices():
+    voices = []
+    if config.ELEVENLABS_API_KEY:
+        for v in tts.eleven_voices()[:12]:
+            key = f"eleven:{v['id']}"
+            _voice_names[key] = v["name"] + (f" — {v['accent']}" if v["accent"] else "")
+            voices.append((key, _voice_names[key]))
+    elif config.AZURE_SPEECH_KEY:
+        voices = list(tts.AZURE_VOICES.items())
+    else:
+        voices = [(k, n) for k, n in tts.AZURE_VOICES.items() if k.startswith("gemini:")]
+    return voices
+
+
 @owner_only
 async def cmd_voice(update: Update, ctx):
-    cur = await asyncio.to_thread(tts.azure_voice) if config.AZURE_SPEECH_KEY else f"gemini:{config.TTS_VOICE}"
-    await update.message.reply_text(
-        "🔊 صوت القراءة (فصحى مشكّلة)\n\nاضغط أي صوت لتصلك عينة، ثم اعتمد ما يعجبك.",
-        reply_markup=_voice_menu(cur))
+    try:
+        voices = await asyncio.to_thread(_voice_choices)
+    except Exception as e:
+        await update.message.reply_text(f"⚠️ تعذر جلب الأصوات: {str(e)[:200]}")
+        return
+    cur = await asyncio.to_thread(tts.current_voice)
+    intro = "🔊 صوت القراءة\n\n"
+    if config.ELEVENLABS_API_KEY:
+        intro += ("هذه الأصوات الموجودة في حسابك على ElevenLabs. لإضافة أصوات خليجية: من موقع ElevenLabs افتح "
+                  "Voice Library، ابحث بـ Arabic واختر اللكنة (Gulf / Saudi / Emirati / Kuwaiti)، ثم اضغط Add to my voices.\n\n"
+                  "اختر الأسلوب في الصف الأول، ثم اضغط أي صوت لتصلك عينة، واعتمد ما يعجبك.")
+    else:
+        intro += "اضغط أي صوت لتصلك عينة، ثم اعتمد ما يعجبك."
+    if not voices:
+        intro += "\n\n⚠️ لا توجد أصوات في حسابك بعد. أضف صوتاً من Voice Library ثم أرسل /voice مجدداً."
+    await update.message.reply_text(intro, reply_markup=_voice_menu(cur, voices))
 
 
 async def _answer(update: Update, ctx, question, agent_id=None):
@@ -524,7 +564,7 @@ async def on_button(update: Update, ctx):
             await qr.answer(f"تعذر: {e}"[:190], show_alert=True)
     elif data.startswith("vs:"):
         voice = data[3:]
-        if voice not in tts.AZURE_VOICES:
+        if voice not in tts.AZURE_VOICES and not voice.startswith("eleven:"):
             await qr.answer()
             return
         await qr.answer("جاري تجهيز العينة… ثوانٍ")
@@ -533,15 +573,26 @@ async def on_button(update: Update, ctx):
         except Exception as e:
             await qr.message.reply_text(f"⚠️ تعذرت العينة: {str(e)[:200]}")
             return
-        await ctx.bot.send_voice(chat_id=qr.message.chat_id, voice=ogg, caption=tts.AZURE_VOICES[voice],
+        await ctx.bot.send_voice(chat_id=qr.message.chat_id, voice=ogg, caption=f"{_voice_label(voice)} · {'لهجة خليجية' if tts.style() == 'gulf' else 'فصحى'}",
                                  reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
                                      "اعتمد هذا الصوت ✅", callback_data=f"vset:{voice}")]]))
     elif data.startswith("vset:"):
         voice = data[5:]
-        if voice in tts.AZURE_VOICES:
+        if voice in tts.AZURE_VOICES or voice.startswith("eleven:"):
             await asyncio.to_thread(db.set_setting, "tts_voice", voice)
             await qr.answer("تم")
-            await qr.message.reply_text(f"✅ صار صوت القراءة: {tts.AZURE_VOICES[voice]}.\nيُطبَّق على الملخصات التي لم يُولَّد صوتها بعد.")
+            await qr.message.reply_text(f"✅ صار صوت القراءة: {_voice_label(voice)}.\nيُطبَّق على الملخصات التي لم يُولَّد صوتها بعد.")
+    elif data.startswith("vst:"):
+        st = data[4:]
+        if st in ("msa", "gulf"):
+            await asyncio.to_thread(db.set_setting, "tts_style", st)
+            await qr.answer("الأسلوب: " + ("لهجة خليجية" if st == "gulf" else "فصحى"))
+            try:
+                voices = await asyncio.to_thread(_voice_choices)
+                cur = await asyncio.to_thread(tts.current_voice)
+                await qr.edit_message_reply_markup(_voice_menu(cur, voices))
+            except Exception:
+                pass
     elif data == "vclear":
         await asyncio.to_thread(db.clear_audio)
         await qr.answer("تم")
