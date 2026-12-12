@@ -43,7 +43,8 @@ HELP = """أنا مرشدك الذكي 🤖
 /pause رقم · /resume رقم · /remove رقم
 /knowledge رقم — ما تعلمه الوكيل
 
-🔊 /voice — اختيار صوت القراءة (ElevenLabs) والأسلوب: فصحى أو خليجي
+🔊 /voice — اختيار الصوت والأسلوب ونموذج ElevenLabs
+🎙️ /say نص — يُقرأ نصك حرفياً بالصوت المعتمد
 
 💰 التكلفة:
 /cost — تقرير الإنفاق والرصيد المتبقي
@@ -472,6 +473,9 @@ def _voice_menu(cur_voice, voices):
     if config.ELEVENLABS_API_KEY:
         rows.append([InlineKeyboardButton(("✅ " if st == k else "") + n, callback_data=f"vst:{k}")
                      for k, n in (("msa", "فصحى"), ("gulf", "لهجة خليجية"))])
+        m = tts.eleven_model()
+        rows.append([InlineKeyboardButton(("✅ " if m == k else "") + n, callback_data=f"vm:{k}")
+                     for k, n in tts.ELEVEN_MODELS.items()])
     for v, name in voices:
         rows.append([InlineKeyboardButton(("✅ " if v == cur_voice else "🔊 ") + name, callback_data=f"vs:{v}")])
     rows.append([InlineKeyboardButton("🔄 أعد توليد الأصوات السابقة بالإعداد الحالي", callback_data="vclear")])
@@ -502,12 +506,31 @@ async def cmd_voice(update: Update, ctx):
     if config.ELEVENLABS_API_KEY:
         intro += ("هذه الأصوات الموجودة في حسابك على ElevenLabs. لإضافة أصوات خليجية: من موقع ElevenLabs افتح "
                   "Voice Library، ابحث بـ Arabic واختر اللكنة (Gulf / Saudi / Emirati / Kuwaiti)، ثم اضغط Add to my voices.\n\n"
-                  "اختر الأسلوب في الصف الأول، ثم اضغط أي صوت لتصلك عينة، واعتمد ما يعجبك.")
+                  "الصف الأول: الأسلوب. الصف الثاني: نموذج ElevenLabs (اختر نفس النموذج الذي أعجبك في المنصة). "
+                  "ثم اضغط أي صوت لتصلك عينة، واعتمد ما يعجبك.\n\n"
+                  "للمقارنة العادلة مع المنصة: /say ثم نصك، فيُقرأ حرفياً بالصوت المعتمد دون أي تعديل.")
     else:
         intro += "اضغط أي صوت لتصلك عينة، ثم اعتمد ما يعجبك."
     if not voices:
         intro += "\n\n⚠️ لا توجد أصوات في حسابك بعد. أضف صوتاً من Voice Library ثم أرسل /voice مجدداً."
     await update.message.reply_text(intro, reply_markup=_voice_menu(cur, voices))
+
+
+@owner_only
+async def cmd_say(update: Update, ctx):
+    text = update.message.text.partition(" ")[2].strip()
+    if not text:
+        await update.message.reply_text("اكتب النص بعد الأمر، مثال:\n/say صباح الخير، هذا اختبار للصوت.")
+        return
+    await update.message.reply_chat_action(ChatAction.RECORD_VOICE)
+    try:
+        ogg = await asyncio.to_thread(tts.say, text[:3000])
+    except Exception as e:
+        await update.message.reply_text(f"⚠️ {str(e)[:300]}")
+        return
+    voice = await asyncio.to_thread(tts.current_voice)
+    await ctx.bot.send_voice(chat_id=update.effective_chat.id, voice=ogg,
+                             caption=f"{_voice_label(voice)} · {tts.ELEVEN_MODELS.get(tts.eleven_model(), '')}")
 
 
 async def _answer(update: Update, ctx, question, agent_id=None):
@@ -571,7 +594,7 @@ async def on_button(update: Update, ctx):
         except Exception as e:
             await qr.message.reply_text(f"⚠️ تعذرت العينة: {str(e)[:200]}")
             return
-        await ctx.bot.send_voice(chat_id=qr.message.chat_id, voice=ogg, caption=f"{_voice_label(voice)} · {'لهجة خليجية' if tts.style() == 'gulf' else 'فصحى'}",
+        await ctx.bot.send_voice(chat_id=qr.message.chat_id, voice=ogg, caption=f"{_voice_label(voice)} · {'لهجة خليجية' if tts.style() == 'gulf' else 'فصحى'} · {tts.ELEVEN_MODELS.get(tts.eleven_model(), '')}",
                                  reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
                                      "اعتمد هذا الصوت ✅", callback_data=f"vset:{voice}")]]))
     elif data.startswith("vset:"):
@@ -585,6 +608,17 @@ async def on_button(update: Update, ctx):
         if st in ("msa", "gulf"):
             await asyncio.to_thread(db.set_setting, "tts_style", st)
             await qr.answer("الأسلوب: " + ("لهجة خليجية" if st == "gulf" else "فصحى"))
+            try:
+                voices = await asyncio.to_thread(_voice_choices)
+                cur = await asyncio.to_thread(tts.current_voice)
+                await qr.edit_message_reply_markup(_voice_menu(cur, voices))
+            except Exception:
+                pass
+    elif data.startswith("vm:"):
+        m = data[3:]
+        if m in tts.ELEVEN_MODELS:
+            await asyncio.to_thread(db.set_setting, "eleven_model", m)
+            await qr.answer(f"النموذج: {tts.ELEVEN_MODELS[m]}")
             try:
                 voices = await asyncio.to_thread(_voice_choices)
                 cur = await asyncio.to_thread(tts.current_voice)
@@ -610,7 +644,7 @@ def build_app():
                      ("channels", cmd_channels), ("unchannel", cmd_unchannel), ("pause", cmd_pause),
                      ("resume", cmd_resume), ("remove", cmd_remove), ("knowledge", cmd_knowledge),
                      ("time", cmd_time), ("run", cmd_run), ("status", cmd_status), ("ask", cmd_ask),
-                     ("cost", cmd_cost), ("balance", cmd_balance), ("budget", cmd_budget), ("voice", cmd_voice)]:
+                     ("cost", cmd_cost), ("balance", cmd_balance), ("budget", cmd_budget), ("voice", cmd_voice), ("say", cmd_say)]:
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))

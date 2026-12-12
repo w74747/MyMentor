@@ -89,7 +89,10 @@ def make_script(text, voice=None):
     preparation (spoken numbers, foreign names) — or Gulf dialect if chosen."""
     from concurrent.futures import ThreadPoolExecutor
     from . import llm
-    rules, model = (GULF_RULES if style() == "gulf" else LIGHT_RULES), config.CLAUDE_FAST_MODEL
+    if style() == "gulf":
+        rules, model = GULF_RULES, config.CLAUDE_MAIN_MODEL
+    else:
+        rules, model = LIGHT_RULES, config.CLAUDE_FAST_MODEL
     parts, cur = [], ""
     for para in text.split("\n"):
         if len(cur) + len(para) > 2000 and cur:
@@ -179,14 +182,24 @@ def _mp3_to_pcm(mp3):
     return p.stdout
 
 
+ELEVEN_MODELS = {"eleven_v4": "Eleven v4 (الأحدث)", "eleven_v3": "Eleven v3", "eleven_multilingual_v2": "Multilingual v2"}
+
+
+def eleven_model():
+    from . import db
+    return db.get_setting("eleven_model") or config.ELEVEN_MODEL
+
+
 def _speak_eleven(chunk, voice_id, prev="", nxt=""):
     import httpx
-    body = {"text": chunk, "model_id": config.ELEVEN_MODEL,
-            "voice_settings": {"stability": 0.55, "similarity_boost": 0.8, "style": 0.15, "use_speaker_boost": True}}
-    if prev:
-        body["previous_text"] = prev[-500:]
-    if nxt:
-        body["next_text"] = nxt[:500]
+    model = eleven_model()
+    # no voice_settings: use the voice's own saved settings, exactly like the ElevenLabs app does
+    body = {"text": chunk, "model_id": model}
+    if model == "eleven_multilingual_v2":       # continuity hints (newer models read long text in one go)
+        if prev:
+            body["previous_text"] = prev[-500:]
+        if nxt:
+            body["next_text"] = nxt[:500]
     r = httpx.post(f"{_EL}/v1/text-to-speech/{voice_id}", headers=_el_headers(), json=body, timeout=180)
     if r.status_code >= 400:
         log.warning("elevenlabs tts error: %s", r.text[:500])
@@ -213,6 +226,17 @@ def _speak(chunk, voice=None, prev="", nxt=""):
 
 SAMPLE = ("صباح الخير. أهم ما تعلمناه اليوم: الاقتصاد العالمي يتحسن، لكن هوامش الأمان ما زالت ضعيفة، "
           "والقائد الناجح يبني الثقة بالوضوح قبل الحماس. خطوة اليوم: حدد ثلاث أولويات فقط، والتزم بها.")
+
+
+def to_voice_note(pcm):
+    p = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "pipe:0",
+                        "-c:a", "libopus", "-b:a", "48k", "-f", "ogg", "pipe:1"], input=pcm, capture_output=True, check=True)
+    return p.stdout
+
+
+def say(text, voice=None):
+    """Speak the owner's text exactly as written (no rewriting) — for a fair comparison with the ElevenLabs app."""
+    return to_voice_note(_speak(text, voice or current_voice()))
 
 
 def sample(voice):
@@ -275,7 +299,7 @@ def synthesize(text):
     text = make_script(clean_for_speech(text), voice)
     if voice.startswith("eleven:"):
         # sequential, each chunk told what comes before/after → one continuous, consistent narration
-        chunks = _chunks(text, size=2400)
+        chunks = _chunks(text, size=4500 if eleven_model() != "eleven_multilingual_v2" else 2400)
         pcm = b"".join(_speak(c, voice, chunks[i - 1] if i else "", chunks[i + 1] if i + 1 < len(chunks) else "")
                        for i, c in enumerate(chunks))
     else:
@@ -299,7 +323,8 @@ def edition_script(e):
     try:
         return llm.ask(
             "اكتب نص حلقة صوتية قصيرة بأسلوب بودكاست يومي اسمه «مرشدي»، مدتها نحو 4 دقائق (450 إلى 550 كلمة)، "
-            "يقرؤها مذيع واحد بالفصحى السلسة: تحية قصيرة، ثم أهم الدروس من كل موضوع بترتيب منطقي وانتقالات طبيعية بين "
+            + ("يقرؤها مذيع خليجي بلهجة خليجية محكية طبيعية ومهذبة: " if style() == "gulf" else "يقرؤها مذيع واحد بالفصحى السلسة: ")
+            + "تحية قصيرة، ثم أهم الدروس من كل موضوع بترتيب منطقي وانتقالات طبيعية بين "
             "المواضيع، ثم «خطوة اليوم» وختام قصير. لا روابط ولا أرقام مصادر ولا عناوين ولا رموز، فقط الكلام المنطوق.\n\n"
             f"<material>\n{body[:30000]}\n</material>", model=config.CLAUDE_MAIN_MODEL, max_tokens=2500, note="episode script")
     except Exception as ex:

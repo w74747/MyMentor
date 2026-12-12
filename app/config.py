@@ -38,7 +38,7 @@ APP_URL = os.environ.get("APP_URL", "") or (
 TTS_MODEL = os.environ.get("TTS_MODEL", "gemini-3.8-flash-tts")
 # ElevenLabs: most natural Arabic voices (native Gulf / Saudi narrators from the Voice Library)
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "")
-ELEVEN_MODEL = os.environ.get("ELEVEN_MODEL", "eleven_multilingual_v2")
+ELEVEN_MODEL = os.environ.get("ELEVEN_MODEL", "eleven_v4")   # also selectable from /voice
 TTS_VOICE = os.environ.get("TTS_VOICE", "Charon")
 
 # --- Models ---
