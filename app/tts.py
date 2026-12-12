@@ -188,9 +188,8 @@ def _speak_eleven(chunk, voice_id, prev="", nxt=""):
     if nxt:
         body["next_text"] = nxt[:500]
     r = httpx.post(f"{_EL}/v1/text-to-speech/{voice_id}", headers=_el_headers(), json=body, timeout=180)
-    if r.status_code == 402 or "quota" in r.text.lower():
-        raise RuntimeError("نفد رصيد الأحرف في ElevenLabs لهذا الشهر.")
     if r.status_code >= 400:
+        log.warning("elevenlabs tts error: %s", r.text[:500])
         raise RuntimeError(_el_error(r))
     costs.record_units("elevenlabs", len(chunk), 0.0, "tts characters")
     return _mp3_to_pcm(r.content)
@@ -205,7 +204,10 @@ def _speak(chunk, voice=None, prev="", nxt=""):
     except Exception as e:
         log.warning("tts %s failed (%s); trying fallback", voice, e)
         if config.GEMINI_API_KEY and not voice.startswith("gemini:"):
-            return _speak_gemini(chunk)
+            try:
+                return _speak_gemini(chunk)
+            except Exception as e2:
+                log.warning("gemini fallback failed too: %s", e2)
         raise
 
 
@@ -224,7 +226,8 @@ def sample(voice):
 def _speak_gemini(chunk, voice_name=None):
     from google import genai
     from google.genai import types
-    g = genai.Client(api_key=config.GEMINI_API_KEY, http_options=types.HttpOptions(timeout=180000))
+    g = genai.Client(api_key=config.GEMINI_API_KEY,
+                     http_options=types.HttpOptions(timeout=180000, api_version="v1beta"))
     try:
         resp = g.models.generate_content(
             model=config.TTS_MODEL, contents=STYLE + chunk,
