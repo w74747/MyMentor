@@ -21,6 +21,8 @@ def _langs(agent):
 
 # ---------- discovery ----------
 def discover(agent):
+    if agent.get("mode") == "news":
+        agent = dict(agent, lookback=config.NEWS_LOOKBACK_DAYS)
     if agent["kind"] == "youtube":
         found = youtube.from_channels(agent["channels"], config.LOOKBACK_DAYS)
         queries = agent["queries"] if len(agent["channels"]) < 5 else agent["queries"][:2]
@@ -65,6 +67,21 @@ def select(agent, cands):
     if disliked:
         taste += "\nأمثلة لمصادر لم تعجبه (تجنّب ما يشبهها):\n- " + "\n- ".join(disliked)
     kind = "فيديوهات يوتيوب" if agent["kind"] == "youtube" else "مقالات"
+    if agent.get("mode") == "news":
+        prompt = (
+            f"أنت محرر أخبار صارم يتابع: {agent['topic']} — {agent['description']}.\n"
+            f"هذه أخبار ومقالات جديدة مرشحة:\n{listing}\n{taste}\n\n"
+            f"اختر حتى {config.ITEMS_PER_RUN * 2} عناصر الأهم، مرتبة من الأهم: تطورات حقيقية وجديدة في الاقتصاد والمشاريع "
+            "التنموية والسياسة، من مصادر موثوقة، مع تنويع المواضيع. وارفض: المكرر (نفس الخبر من مصدر آخر)، الإشاعات، "
+            "الإعلانات، الأخبار القديمة، أو ما لا يخص الموضوع مباشرة.\n"
+            'أجب بكائن JSON واحد فقط: {"selected": [3, 0, 7], "rejected": [1, 5]}')
+        try:
+            res = llm.ask_json(prompt, model=config.CLAUDE_FAST_MODEL, max_tokens=2000, note="select news")
+            pick = lambda key: [cands[i] for i in res.get(key, []) if isinstance(i, int) and 0 <= i < len(cands)]
+            return pick("selected"), pick("rejected")
+        except Exception as e:
+            log.warning("news selection failed, using order: %s", e)
+            return cands[: config.ITEMS_PER_RUN * 2], []
     prompt = (
         f"أنت محرر محتوى صارم لوكيل تعلّم يتابع موضوع: {agent['topic']} — {agent['description']}.\n"
         f"هذه {kind} جديدة مرشحة (⭐ = من مصدر يتابعه المستخدم ويثق به):\n{listing}\n{taste}\n\n"
@@ -106,7 +123,7 @@ def prepare(agent):
         _save(agent, c, status="rejected")
     ready = []
     for c in selected:
-        if len(ready) >= config.ITEMS_PER_RUN:
+        if len(ready) >= (config.ITEMS_PER_RUN + 2 if agent.get("mode") == "news" else config.ITEMS_PER_RUN):
             break
         try:
             if agent["kind"] == "youtube":
@@ -153,6 +170,17 @@ def _split_parts(text, size):
 
 def _learn_prompt(p, content, from_parts=False):
     a, c = p["agent"], p["cand"]
+    if a.get("mode") == "news":
+        return (
+            f"أنت محلل أخبار يتابع: {a['topic']} — {a['description']}.\n"
+            f"هذا النص الكامل لخبر أو مقال بعنوان «{c['title']}» من {c['source']}:\n\n<content>\n{content}\n</content>\n\n"
+            "أجب بهذا الشكل بالضبط، بثلاثة أقسام:\n"
+            "SCORE: رقم من 1 إلى 10 لأهمية الخبر وموثوقيته (10 = تطور مهم ومؤكد)\n"
+            "LINE: سطر واحد أقل من 25 كلمة يلخص الخبر\n"
+            "NOTES:\n"
+            f"بـ{config.SUMMARY_LANGUAGE}، في حدود 150 إلى 350 كلمة، ونقاط تبدأ بـ «•»: ماذا حدث، ومتى، ومن الأطراف، "
+            "والأرقام المهمة (مبالغ، نسب، مواعيد)، ولماذا يهم (أثره على الاقتصاد أو التنمية أو الوضع السياسي)، "
+            "وما المتوقع بعده إن ذكره المصدر. افصل الحقائق عن الآراء، ولا تضف معلومات من خارج النص.")
     kind = "فيديو" if a["kind"] == "youtube" else "مقال"
     if from_parts:
         kind += " (ملاحظات تفصيلية مأخوذة من كامل محتواه على أجزاء)"
@@ -240,6 +268,16 @@ def finalize(p, notes, score, one_line):
 
 # ---------- digests & knowledge ----------
 def _digest_prompt(topic, knowledge_text, learned):
+    if learned and learned[0][0]["agent"].get("mode") == "news":
+        blocks = "\n\n".join(f"[{i+1}] {p['cand']['title']} — {p['cand']['source']}\nالرابط: {p['cand']['url']}\n{notes}"
+                               for i, (p, notes, score, _) in enumerate(learned))
+        return (
+            f"أنت محرر نشرة يومية عن: {topic}. هذه خلفيتك عن المستجدات السابقة:\n"
+            f"<knowledge>\n{knowledge_text or '(لا شيء بعد)'}\n</knowledge>\n\nوهذه أخبار اليوم:\n{blocks}\n\n"
+            f"اكتب بـ{config.SUMMARY_LANGUAGE} «أهم المستجدات» في ثلاثة أقسام قصيرة حسب المتوفر: «الاقتصاد»، "
+            "«المشاريع التنموية»، «السياسة». كل خبر في فقرة قصيرة: ماذا حدث ولماذا يهم، مع رقم المصدر [n]. "
+            "اربط بالخلفية السابقة حين يكون الخبر تطوراً لقصة سابقة. اختم بقائمة المصادر: [n] العنوان — الرابط. "
+            "نص عادي دون Markdown، ولا تتجاوز 2500 حرف.")
     blocks = "\n\n".join(
         f"[{i+1}] {'🎥' if p['agent']['kind'] == 'youtube' else '📰'} {p['cand']['title']} — {p['cand']['source']}\n"
         f"الرابط: {p['cand']['url']}\nالتقييم: {score}/10\n{notes}"

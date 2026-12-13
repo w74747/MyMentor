@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS agents (
 );
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS topic TEXT NOT NULL DEFAULT '';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS channels JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE agents ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'learn';
 UPDATE agents SET topic = split_part(name, ' — ', 1) WHERE topic = '';
 UPDATE agents SET feeds = '["https://www.imf.org/en/Blogs/rss", "https://www.brookings.edu/topic/economics/feed/"]'
   WHERE feeds::text LIKE '%economist.com%';
@@ -146,12 +147,15 @@ def init():
         c.execute(SCHEMA)
     _group_old_digests()
     _speech_migration()
+    import sys
+    from . import seeds
+    seeds.add_news_topics(sys.modules[__name__])
 
 
 def _speech_migration():
-    if get_setting("speech_version") != "dialogue-1":   # once per voice engine change: regenerate audio
+    if get_setting("speech_version") != "dialogue-2":   # once per voice engine change: regenerate audio
         q("DELETE FROM audio")
-        set_setting("speech_version", "dialogue-1")
+        set_setting("speech_version", "dialogue-2")
     q("DELETE FROM usage WHERE provider='azure-speech'")
     if (get_setting("tts_voice") or "").startswith("ar-"):
         q("DELETE FROM settings WHERE key='tts_voice'")
@@ -194,12 +198,12 @@ def get_agent(agent_id):
     return q("SELECT * FROM agents WHERE id=%s", (agent_id,), one=True)
 
 
-def create_agent(name, kind, description="", queries=None, feeds=None, languages="ar,en", topic=""):
+def create_agent(name, kind, description="", queries=None, feeds=None, languages="ar,en", topic="", mode="learn"):
     return q(
-        "INSERT INTO agents(name, kind, description, queries, feeds, languages, topic) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+        "INSERT INTO agents(name, kind, description, queries, feeds, languages, topic, mode) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
         (name, kind, description, json.dumps(queries or [], ensure_ascii=False),
-         json.dumps(feeds or []), languages, topic or name), one=True)
+         json.dumps(feeds or []), languages, topic or name, mode), one=True)
 
 
 def update_agent(agent_id, **fields):

@@ -38,3 +38,29 @@ def seed(db):
     for t in TOPICS:
         db.create_agent(f"{t['name']} — فيديو", "youtube", t["description"], t["queries"], [], "ar,en", t["name"])
         db.create_agent(f"{t['name']} — مقالات", "articles", t["description"], t["queries"], t["feeds"], "ar,en", t["name"])
+
+
+NEWS_TOPICS = [
+    {
+        "name": "تشاد",
+        "description": ("آخر أخبار جمهورية تشاد: الاقتصاد (النفط، الزراعة، الموازنة، الاستثمار، التمويل الدولي)، "
+                        "المشاريع التنموية (البنية التحتية، الطاقة، الطرق، المياه، الصحة والتعليم، مشاريع البنك الدولي "
+                        "والبنك الأفريقي للتنمية والشركاء الخليجيين)، وأهم المستجدات السياسية والأمنية والعلاقات الخارجية"),
+        "queries": ["تشاد اقتصاد", "تشاد مشاريع تنموية", "تشاد أخبار سياسية",
+                    "Tchad économie", "Tchad projets de développement", "Tchad actualité politique",
+                    "Chad economy news", "Chad development projects World Bank"],
+        "feeds": ["https://www.alwihdainfo.com/xml/syndication.rss", "https://tchadinfos.com/feed/"],
+        "languages": "ar,fr,en",
+    },
+]
+
+
+def add_news_topics(db):
+    """News topics added after launch (created once; delete them from the bot if not wanted)."""
+    for t in NEWS_TOPICS:
+        key = f"news_topic_added:{t['name']}"
+        if db.get_setting(key):
+            continue
+        db.create_agent(f"{t['name']} — أخبار", "articles", t["description"], t["queries"], t["feeds"],
+                        t["languages"], t["name"], mode="news")
+        db.set_setting(key, "1")

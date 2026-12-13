@@ -158,7 +158,7 @@ def eleven_voices():
         labels = v.get("labels") or {}
         arabic = "ar" in langs or "arabic" in (labels.get("language", "") + labels.get("accent", "") + v.get("name", "")).lower()
         out.append({"id": v["voice_id"], "name": v.get("name", ""), "arabic": arabic,
-                    "accent": labels.get("accent", "")})
+                    "accent": labels.get("accent", ""), "gender": (labels.get("gender") or "").lower()})
     out.sort(key=lambda x: not x["arabic"])
     return out
 
@@ -182,6 +182,8 @@ def _mp3_to_pcm(mp3):
     return p.stdout
 
 
+SEED = 7  # same seed every time → steadier accent and delivery
+
 ELEVEN_MODELS = {"eleven_v4": "Eleven v4 (الأحدث)", "eleven_v3": "Eleven v3", "eleven_multilingual_v2": "Multilingual v2"}
 
 
@@ -194,7 +196,9 @@ def _speak_eleven(chunk, voice_id, prev="", nxt=""):
     import httpx
     model = eleven_model()
     # no voice_settings: use the voice's own saved settings, exactly like the ElevenLabs app does
-    body = {"text": chunk, "model_id": model}
+    body = {"text": chunk, "model_id": model, "seed": SEED}
+    if model != "eleven_multilingual_v2":
+        body["language_code"] = "ar"
     if model == "eleven_multilingual_v2":       # continuity hints (newer models read long text in one go)
         if prev:
             body["previous_text"] = prev[-500:]
@@ -303,9 +307,12 @@ def second_voice():
     if v and v != first and (v.startswith("gemini:") or config.ELEVENLABS_API_KEY):
         return v
     if config.ELEVENLABS_API_KEY:
-        for x in eleven_voices():
-            if f"eleven:{x['id']}" != first:
-                return f"eleven:{x['id']}"
+        voices = eleven_voices()
+        g1 = next((x["gender"] for x in voices if f"eleven:{x['id']}" == first), "")
+        others = [x for x in voices if f"eleven:{x['id']}" != first]
+        opposite = [x for x in others if x["gender"] and g1 and x["gender"] != g1]
+        for x in opposite + others:            # a woman with a man (or the reverse) when genders are known
+            return f"eleven:{x['id']}"
     return "gemini:Kore" if first != "gemini:Kore" else "gemini:Charon"
 
 
@@ -325,7 +332,8 @@ def dialogue_script(material, kind):
         f"الطول نحو {words} كلمة. الأسلوب {tone}. اجعله حيوياً وطبيعياً: أسئلة وأجوبة، تعقيبات قصيرة مثل "
         "«صحيح» و«هذه نقطة مهمة»، لحظات دهشة، ونقاش ودي إن وُجدت آراء متعارضة. ابدأ بترحيب قصير يذكر ما ستتناوله "
         "الحلقة، واختم بـ«خطوة اليوم» العملية ووداع قصير.\n"
-        "قواعد صارمة: لا تضف أي معلومة غير موجودة في المادة. لا يذكر أحدهما اسم الآخر. لا روابط ولا أرقام مصادر. "
+        f"قواعد صارمة: كل السطور، لكلا المقدّمَين ومن أول الحلقة لآخرها، {tone} نفسه دون أي خلط بين اللهجات أو مع الفصحى. "
+        "لا تضف أي معلومة غير موجودة في المادة. لا يذكر أحدهما اسم الآخر. لا روابط ولا أرقام مصادر. "
         "اكتب الأرقام كلمات كما تُنطق، والمصطلحات الأجنبية بحروف عربية كما تُلفظ. "
         "كل سطر يبدأ بـ «A:» أو «B:» ثم الكلام فقط، دون أي عناوين أو وصف أو مؤثرات.\n\n"
         f"<material>\n{material[:30000]}\n</material>")
@@ -341,6 +349,37 @@ def dialogue_script(material, kind):
         else:
             turns.append((who, text))
     return turns
+
+
+def _dialogue_eleven(turns, voices):
+    """Text-to-Dialogue: up to ~1,900 characters of turns per request (the API's limit is 2,000), each request
+    linked to the previous ones, Arabic fixed, same seed → one consistent conversation."""
+    import httpx
+    model = eleven_model() if eleven_model() != "eleven_multilingual_v2" else "eleven_v4"
+    groups, cur, size = [], [], 0
+    for who, line in turns:
+        if cur and size + len(line) > 1900:
+            groups.append(cur)
+            cur, size = [], 0
+        cur.append((who, line[:1900]))
+        size += len(line)
+    if cur:
+        groups.append(cur)
+    pcm, ids = [], []
+    for g in groups:
+        body = {"inputs": [{"text": t, "voice_id": voices[w].split(":", 1)[1]} for w, t in g],
+                "model_id": model, "language_code": "ar", "seed": SEED}
+        if ids:
+            body["previous_request_ids"] = ids[-3:]
+        r = httpx.post(f"{_EL}/v1/text-to-dialogue", headers=_el_headers(), json=body, timeout=300)
+        if r.status_code >= 400:
+            raise RuntimeError(_el_error(r))
+        if r.headers.get("request-id"):
+            ids.append(r.headers["request-id"])
+        costs.record_units("elevenlabs", sum(len(t) for _, t in g), 0.0, "dialogue characters")
+        pcm.append(_mp3_to_pcm(r.content))
+        pcm.append(_silence(250))
+    return b"".join(pcm)
 
 
 def _silence(ms):
@@ -363,11 +402,17 @@ def synthesize(text, kind="item"):
             turns = []
         if len(turns) >= 4:
             voices = {"A": voice, "B": second_voice()}
-            parts = []
-            for who, line in turns:            # in order, each speaker with their own voice
-                parts.append(_speak(line, voices[who]))
-                parts.append(_silence(280))
-            pcm = b"".join(parts)
+            if voices["A"].startswith("eleven:") and voices["B"].startswith("eleven:"):
+                try:
+                    pcm = _dialogue_eleven(turns, voices)
+                except Exception as e:
+                    log.warning("text-to-dialogue failed, reading turn by turn: %s", e)
+            if not pcm:
+                parts = []
+                for who, line in turns:            # fallback: in order, each speaker with their own voice
+                    parts.append(_speak(line, voices[who]))
+                    parts.append(_silence(280))
+                pcm = b"".join(parts)
     if not pcm:                                 # single narrator
         if kind == "edition":
             material = edition_script({"brief": material, "digests": []})

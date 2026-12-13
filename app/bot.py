@@ -502,7 +502,8 @@ def _voice_choices():
     if config.ELEVENLABS_API_KEY:
         for v in tts.eleven_voices()[:12]:
             key = f"eleven:{v['id']}"
-            _voice_names[key] = v["name"] + (f" — {v['accent']}" if v["accent"] else "")
+            sex = {"male": "♂ ", "female": "♀ "}.get(v.get("gender", ""), "")
+            _voice_names[key] = sex + v["name"] + (f" — {v['accent']}" if v["accent"] else "")
             voices.append((key, _voice_names[key]))
     else:
         voices = list(tts.GEMINI_VOICES.items())
@@ -634,7 +635,12 @@ async def on_button(update: Update, ctx):
         voice = data[3:]
         await asyncio.to_thread(db.set_setting, "tts_voice_b", voice)
         await qr.answer("تم")
-        await qr.message.reply_text(f"✅ الصوت الثاني (الخبير) في الحوارات: {_voice_label(voice)}.")
+        msg = f"✅ الصوت الثاني (الخبير) في الحوارات: {_voice_label(voice)}."
+        first = await asyncio.to_thread(tts.current_voice)
+        a, b = _voice_label(first)[:1], _voice_label(voice)[:1]
+        if a in "♂♀" and a == b:
+            msg += "\n⚠️ الصوتان من الجنس نفسه. للحوار الأوضح اختر صوت رجل وصوت امرأة."
+        await qr.message.reply_text(msg)
     elif data.startswith("vf:"):
         f = data[3:]
         if f in ("dialogue", "solo"):

@@ -79,15 +79,20 @@ def _rotating(queries, n):
 
 
 def from_exa(agent):
-    after = (datetime.now(timezone.utc) - timedelta(days=config.LOOKBACK_DAYS)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    news = agent.get("mode") == "news"
+    days = agent.get("lookback") or config.LOOKBACK_DAYS
+    after = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     out = []
-    for q in _rotating(agent["queries"], config.WEB_SEARCHES_PER_RUN):
+    n = config.WEB_SEARCHES_PER_RUN + (2 if news else 0)   # news: cover economy, development and politics daily
+    for q in _rotating(agent["queries"], n):
+        body = {"query": q if news else f"{q} — in-depth analysis", "type": "auto", "numResults": 10,
+                "startPublishedDate": after, "excludeDomains": BLOCKED + PAYWALLED,
+                "contents": {"text": {"maxCharacters": 60000}}}
+        if news:
+            body["category"] = "news"
         try:
             r = httpx.post("https://api.exa.ai/search", timeout=60,
-                           headers={"x-api-key": config.EXA_API_KEY, "Content-Type": "application/json"},
-                           json={"query": f"{q} — in-depth analysis", "type": "auto", "numResults": 10,
-                                 "startPublishedDate": after, "excludeDomains": BLOCKED + PAYWALLED,
-                                 "contents": {"text": {"maxCharacters": 60000}}})
+                           headers={"x-api-key": config.EXA_API_KEY, "Content-Type": "application/json"}, json=body)
             r.raise_for_status()
             costs.record_units("exa", 1, costs.EXA_SEARCH_USD, "search")
         except Exception as e:
@@ -102,9 +107,11 @@ def from_exa(agent):
 
 def from_web_search(agent):
     langs = "العربية والإنجليزية" if "ar" in agent["languages"] and "en" in agent["languages"] else agent["languages"]
+    what = ("the latest reliable news reports (economy, development projects, politics)" if agent.get("mode") == "news"
+            else "recently published, substantive articles (analysis, research, long-form insights — "
+                 "not news briefs, not ads, not listicles)")
     prompt = (
-        f"Find recently published, substantive articles (analysis, research, long-form insights — "
-        f"not news briefs, not ads, not listicles) about: {agent['topic']} — {agent['description']}.\n"
+        f"Find {what} about: {agent['topic']} — {agent['description']}.\n"
         f"Use these search angles: {', '.join(_rotating(agent['queries'], 3))}.\n"
         f"Search in these languages: {langs}. Prefer articles from the last {config.LOOKBACK_DAYS} days "
         f"from reputable sources (business schools, research firms, respected publications).")
@@ -113,7 +120,7 @@ def from_web_search(agent):
 
 
 def discover(agent):
-    found = from_feeds(agent["feeds"], config.LOOKBACK_DAYS)
+    found = from_feeds(agent["feeds"], agent.get("lookback") or config.LOOKBACK_DAYS)
     found += from_exa(agent) if config.EXA_API_KEY else from_web_search(agent)
     return found
 
