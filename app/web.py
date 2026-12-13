@@ -66,12 +66,12 @@ async def feed(request):
         rows, total = await asyncio.to_thread(db.feed_items, page, size, **f)
         data = [{"id": r["id"], "title": r["title"], "source": r["author"], "url": r["url"], "image": r["image_url"],
                  "line": r["one_line"], "kind": r["kind"], "topic": r["topic"], "created_at": _iso(r["created_at"]),
-                 "lists": r["lists"], **_progress(r)} for r in rows]
+                 "lists": r["lists"], "has_audio": r["has_audio"], **_progress(r)} for r in rows]
     else:
         rows, total = await asyncio.to_thread(db.feed_editions, page, size, **f)
         data = [{"id": r["id"], "edition_kind": r["kind"], "created_at": _iso(r["created_at"]),
                  "brief": r["brief"] or r["first_text"] or "", "topics": r["topics"], "count": r["count"],
-                 "image": r["image"] or "", "lists": r["lists"], **_progress(r)} for r in rows]
+                 "image": r["image"] or "", "lists": r["lists"], "has_audio": r["has_audio"], **_progress(r)} for r in rows]
     topics = await asyncio.to_thread(db.topics)
     lists = await asyncio.to_thread(db.lists_all)
     return web.json_response({"items": data, "total": total, "page": page, "pages": max(1, -(-total // size)),
@@ -143,14 +143,14 @@ def _speech_text(kind, ref_id):
     e = db.get_edition(ref_id)
     if not e:
         return None
-    return tts.edition_script(e)
+    return (e["brief"] or "") + "\n\n" + "\n\n".join(f"موضوع {d['topic']}:\n{d['text']}" for d in e["digests"])
 
 
 async def _make_audio(kind, ref_id):
     text = await asyncio.to_thread(_speech_text, kind, ref_id)
     if not text:
         raise RuntimeError("not found")
-    mp3, duration, peaks = await asyncio.to_thread(tts.synthesize, text)
+    mp3, duration, peaks = await asyncio.to_thread(tts.synthesize, text, kind)
     await asyncio.to_thread(db.save_audio, kind, ref_id, mp3, duration, peaks)
 
 

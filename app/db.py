@@ -149,9 +149,9 @@ def init():
 
 
 def _speech_migration():
-    if get_setting("speech_version") != "eleven-2":   # once per voice engine change: regenerate audio
+    if get_setting("speech_version") != "dialogue-1":   # once per voice engine change: regenerate audio
         q("DELETE FROM audio")
-        set_setting("speech_version", "eleven-2")
+        set_setting("speech_version", "dialogue-1")
     q("DELETE FROM usage WHERE provider='azure-speech'")
     if (get_setting("tts_voice") or "").startswith("ar-"):
         q("DELETE FROM settings WHERE key='tts_voice'")
@@ -477,6 +477,7 @@ def feed_items(page=1, size=10, topic=None, list_id=None, date_from=None, date_t
     total = q(f"SELECT count(*) AS n {base}", args, one=True)["n"]
     rows = q(f"""SELECT i.id, i.title, i.author, i.url, i.image_url, i.one_line, i.created_at, i.score,
                        i.feedback, a.kind, a.topic, p.position, p.duration, p.done, (p.kind IS NOT NULL) AS opened,
+                       EXISTS (SELECT 1 FROM audio au WHERE au.kind='item' AND au.ref_id=i.id) AS has_audio,
                        {_stars('item', 'i')}
                 {base.replace("WHERE i.status", "LEFT JOIN progress p ON p.kind='item' AND p.ref_id=i.id WHERE i.status")}
                 ORDER BY i.created_at DESC, i.id DESC LIMIT %s OFFSET %s""", args + [size, (page - 1) * size])
@@ -492,7 +493,9 @@ def feed_editions(page=1, size=10, topic=None, list_id=None, date_from=None, dat
                    (SELECT left(d.text, 300) FROM digests d WHERE d.edition_id=e.id ORDER BY d.id LIMIT 1) AS first_text,
                    (SELECT i.image_url FROM digests d, jsonb_array_elements_text(d.item_ids) x(iid)
                       JOIN items i ON i.id = x.iid::int WHERE d.edition_id=e.id AND i.image_url<>'' LIMIT 1) AS image,
-                   p.position, p.duration, p.done, (p.kind IS NOT NULL) AS opened, {_stars('edition', 'e')}
+                   p.position, p.duration, p.done, (p.kind IS NOT NULL) AS opened,
+                   EXISTS (SELECT 1 FROM audio au WHERE au.kind='edition' AND au.ref_id=e.id) AS has_audio,
+                   {_stars('edition', 'e')}
                 FROM editions e LEFT JOIN progress p ON p.kind='edition' AND p.ref_id=e.id
                 WHERE TRUE{cond} ORDER BY e.created_at DESC, e.id DESC LIMIT %s OFFSET %s""",
              args + [size, (page - 1) * size])

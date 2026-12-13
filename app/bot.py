@@ -130,6 +130,16 @@ async def run_agents(app: Application, agent_ids=None, use_batch=False, send_at=
             log.exception("run failed")
             await send(app.bot, chat, f"⚠️ تعذر تشغيل الوكلاء: {str(e)[:300]}")
             return "failed"
+    if result.get("edition_id") and (config.ELEVENLABS_API_KEY or config.GEMINI_API_KEY):
+        async def prebuild():   # make the episode audio now, so ▶ plays instantly
+            try:
+                await web._make_audio("edition", result["edition_id"])
+            except Exception as e:
+                log.warning("episode audio prebuild failed: %s", e)
+        if send_at:
+            await prebuild()          # nightly: ready before the morning message
+        else:
+            app.create_task(prebuild())
     if send_at:  # nightly run: hold the message until the chosen morning time
         wait = (send_at - datetime.now(TZ)).total_seconds()
         if wait > 0:
@@ -476,8 +486,13 @@ def _voice_menu(cur_voice, voices):
         m = tts.eleven_model()
         rows.append([InlineKeyboardButton(("✅ " if m == k else "") + n, callback_data=f"vm:{k}")
                      for k, n in tts.ELEVEN_MODELS.items()])
+    fmt = tts.audio_format()
+    rows.append([InlineKeyboardButton(("✅ " if fmt == k else "") + n, callback_data=f"vf:{k}")
+                 for k, n in (("dialogue", "🎙️ حوار بين شخصين"), ("solo", "👤 مذيع واحد"))])
+    second = tts.second_voice() if tts.audio_format() == "dialogue" else None
     for v, name in voices:
-        rows.append([InlineKeyboardButton(("✅ " if v == cur_voice else "🔊 ") + name, callback_data=f"vs:{v}")])
+        mark = "①" if v == cur_voice else ("②" if v == second else "🔊")
+        rows.append([InlineKeyboardButton(f"{mark} {name}", callback_data=f"vs:{v}")])
     rows.append([InlineKeyboardButton("🔄 أعد توليد الأصوات السابقة بالإعداد الحالي", callback_data="vclear")])
     return InlineKeyboardMarkup(rows)
 
@@ -506,8 +521,8 @@ async def cmd_voice(update: Update, ctx):
     if config.ELEVENLABS_API_KEY:
         intro += ("هذه الأصوات الموجودة في حسابك على ElevenLabs. لإضافة أصوات خليجية: من موقع ElevenLabs افتح "
                   "Voice Library، ابحث بـ Arabic واختر اللكنة (Gulf / Saudi / Emirati / Kuwaiti)، ثم اضغط Add to my voices.\n\n"
-                  "الصف الأول: الأسلوب. الصف الثاني: نموذج ElevenLabs (اختر نفس النموذج الذي أعجبك في المنصة). "
-                  "ثم اضغط أي صوت لتصلك عينة، واعتمد ما يعجبك.\n\n"
+                  "الصفوف الأولى: الأسلوب، ونموذج ElevenLabs، وشكل الاستماع (حوار أو مذيع واحد). "
+                  "ثم اضغط أي صوت لتصلك عينة، واعتمده صوتاً أول ① (المضيف) أو ثانياً ② (الخبير في الحوار).\n\n"
                   "للمقارنة العادلة مع المنصة: /say ثم نصك، فيُقرأ حرفياً بالصوت المعتمد دون أي تعديل.")
     else:
         intro += "اضغط أي صوت لتصلك عينة، ثم اعتمد ما يعجبك."
@@ -595,19 +610,36 @@ async def on_button(update: Update, ctx):
             await qr.message.reply_text(f"⚠️ تعذرت العينة: {str(e)[:200]}")
             return
         await ctx.bot.send_voice(chat_id=qr.message.chat_id, voice=ogg, caption=f"{_voice_label(voice)} · {'لهجة خليجية' if tts.style() == 'gulf' else 'فصحى'} · {tts.ELEVEN_MODELS.get(tts.eleven_model(), '')}",
-                                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
-                                     "اعتمد هذا الصوت ✅", callback_data=f"vset:{voice}")]]))
+                                 reply_markup=InlineKeyboardMarkup([[
+                                     InlineKeyboardButton("① الصوت الأول (المضيف)", callback_data=f"vset:{voice}"),
+                                     InlineKeyboardButton("② الصوت الثاني (الخبير)", callback_data=f"vb:{voice}")]]))
     elif data.startswith("vset:"):
         voice = data[5:]
         if voice in tts.GEMINI_VOICES or voice.startswith("eleven:"):
             await asyncio.to_thread(db.set_setting, "tts_voice", voice)
             await qr.answer("تم")
-            await qr.message.reply_text(f"✅ صار صوت القراءة: {_voice_label(voice)}.\nيُطبَّق على الملخصات التي لم يُولَّد صوتها بعد.")
+            await qr.message.reply_text(f"✅ الصوت الأول (المضيف، أو المذيع الوحيد): {_voice_label(voice)}.\nيُطبَّق على الملخصات التي لم يُولَّد صوتها بعد.")
     elif data.startswith("vst:"):
         st = data[4:]
         if st in ("msa", "gulf"):
             await asyncio.to_thread(db.set_setting, "tts_style", st)
             await qr.answer("الأسلوب: " + ("لهجة خليجية" if st == "gulf" else "فصحى"))
+            try:
+                voices = await asyncio.to_thread(_voice_choices)
+                cur = await asyncio.to_thread(tts.current_voice)
+                await qr.edit_message_reply_markup(_voice_menu(cur, voices))
+            except Exception:
+                pass
+    elif data.startswith("vb:"):
+        voice = data[3:]
+        await asyncio.to_thread(db.set_setting, "tts_voice_b", voice)
+        await qr.answer("تم")
+        await qr.message.reply_text(f"✅ الصوت الثاني (الخبير) في الحوارات: {_voice_label(voice)}.")
+    elif data.startswith("vf:"):
+        f = data[3:]
+        if f in ("dialogue", "solo"):
+            await asyncio.to_thread(db.set_setting, "audio_format", f)
+            await qr.answer("حوار بين شخصين" if f == "dialogue" else "مذيع واحد")
             try:
                 voices = await asyncio.to_thread(_voice_choices)
                 cur = await asyncio.to_thread(tts.current_voice)

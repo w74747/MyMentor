@@ -52,6 +52,11 @@ button{background:none;border:0;cursor:pointer}
 .meta{font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:center;margin-top:auto;flex-wrap:wrap}
 .tag{background:var(--soft);color:var(--brand);border-radius:6px;padding:1px 7px;font-size:11.5px}
 .stars{display:inline-flex;gap:1px;font-size:14px}
+.cplay{position:absolute;left:10px;bottom:10px;width:38px;height:38px;border-radius:50%;background:var(--brand);color:var(--bg);
+  display:grid;place-items:center;box-shadow:0 2px 8px rgba(0,0,0,.18);z-index:2}
+.cplay svg{width:16px;height:16px}
+.cplay.wait{background:var(--muted)}
+.card .cbody{padding-left:40px}
 .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);flex:none;margin-top:6px}
 .pbar{height:3px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:4px}
 .pbar i{display:block;height:100%;background:var(--accent)}
@@ -260,6 +265,7 @@ function paintPlayer() {
     $('#miniBtn').innerHTML = audio.paused ? ICON.play : ICON.pause;
   }
   if (mine()) paintHero();
+  if (!page.kind && paintPlayer.last !== `${P.cur && P.cur.id}:${audio.paused}`) { paintPlayer.last = `${P.cur && P.cur.id}:${audio.paused}`; refreshCardButtons(); }
 }
 $('#miniBtn').onclick = () => audio.paused ? audio.play() : audio.pause();
 $('#miniOpen').onclick = () => P.cur && go(`/${P.cur.kind}/${P.cur.id}`);
@@ -268,7 +274,40 @@ $('#miniOpen').onclick = () => P.cur && go(`/${P.cur.kind}/${P.cur.id}`);
 const page = {};
 function go(path) { history.pushState(null, '', path); route(); }
 window.addEventListener('popstate', route);
+const generating = new Set();
+async function playFromCard(kind, id) {
+  const key = `${kind}:${id}`;
+  if (P.cur && P.cur.kind === kind && P.cur.id === id) { audio.paused ? audio.play() : audio.pause(); return; }
+  const x = (F.data && F.data.items.find(i => i.id === id)) || {};
+  const title = kind === 'edition' ? (x.edition_kind === 'extra' ? 'ملخص إضافي' : 'ملخص اليوم') : (x.title || '');
+  let meta;
+  if (!x.has_audio) {
+    if (generating.has(key)) return;
+    generating.add(key); refreshCardButtons();
+    toast('جاري تجهيز الحلقة الصوتية… قد يستغرق دقيقة أو اثنتين');
+    try {
+      let r = await post(`/api/audio/${kind}/${id}`);
+      while (r.status === 'pending') { await new Promise(res => setTimeout(res, 3000)); r = await api(`/api/audio/${kind}/${id}/status`); }
+      if (r.status !== 'ready') throw new Error(r.error || 'تعذر تجهيز الصوت');
+      x.has_audio = true; meta = r;
+    } catch (e) { toast('تعذر تجهيز الصوت: ' + e.message); generating.delete(key); refreshCardButtons(); return; }
+    generating.delete(key);
+  }
+  load({kind, id, title, image: x.image, duration: (meta && meta.duration) || x.duration}, x.done ? 0 : (x.position || 0));
+  audio.playbackRate = +(localStorage.getItem('rate') || 1);
+  audio.play().catch(() => toast('الحلقة جاهزة، اضغط ▶ للتشغيل'));
+  refreshCardButtons();
+}
+function refreshCardButtons() {
+  if (page.kind || !F.data) return;
+  $$('[data-play]').forEach(b => {
+    const [kind, id] = b.dataset.play.split(':'); const x = F.data.items.find(i => i.id === +id) || {id: +id};
+    b.outerHTML = playBtn(kind, x);
+  });
+}
 document.addEventListener('click', e => {
+  const pb = e.target.closest('[data-play]');
+  if (pb) { e.preventDefault(); e.stopPropagation(); const [k, i] = pb.dataset.play.split(':'); playFromCard(k, +i); return; }
   const a = e.target.closest('a[data-go]');
   if (a) { e.preventDefault(); if (!page.kind) F.scroll = scrollY; go(a.getAttribute('href')); }
 });
@@ -350,7 +389,12 @@ function editionCard(x) {
       <div class="cline">${esc((x.brief || '').replace(/\s+/g, ' '))}</div>
       <div class="meta">${(x.topics || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}<span>${x.count} مصدراً</span>${starsHtml(x.lists)}${x.done ? '<span>· ✓ استمعت</span>' : ''}</div>
       ${bar(x)}
-    </div>${x.opened ? '' : '<span class="dot" title="جديد"></span>'}</a>`;
+    </div>${x.opened ? '' : '<span class="dot" title="جديد"></span>'}${playBtn('edition', x)}</a>`;
+}
+function playBtn(kind, x) {
+  const on = P.cur && P.cur.kind === kind && P.cur.id === x.id;
+  const busy = generating.has(`${kind}:${x.id}`);
+  return `<button class="cplay ${busy ? 'wait' : ''}" data-play="${kind}:${x.id}" aria-label="استمع">${busy ? '<span class="spin"></span>' : (on && !audio.paused ? ICON.pause : ICON.play)}</button>`;
 }
 function itemCard(x) {
   return `<a class="card ${x.opened ? '' : 'unread'}" data-go href="/item/${x.id}">
@@ -360,7 +404,7 @@ function itemCard(x) {
       <div class="cline">${esc(x.line)}</div>
       <div class="meta"><span>${KIND[x.kind] || ''}</span><span class="tag">${esc(x.topic)}</span>${starsHtml(x.lists)}${x.done ? '<span>· ✓ استمعت</span>' : ''}</div>
       ${bar(x)}
-    </div>${x.opened ? '' : '<span class="dot" title="جديد"></span>'}</a>`;
+    </div>${x.opened ? '' : '<span class="dot" title="جديد"></span>'}${playBtn('item', x)}</a>`;
 }
 function filterSheet() {
   const d = F.data, ranges = [['', 'الكل'], ['today', 'اليوم'], ['7', 'آخر 7 أيام'], ['30', 'آخر 30 يوماً']];

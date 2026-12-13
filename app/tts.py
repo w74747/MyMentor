@@ -290,21 +290,95 @@ def to_mp3(pcm):
     return p.stdout
 
 
-def synthesize(text):
-    """Return (mp3_bytes, duration_seconds, peaks)."""
+def audio_format():
+    from . import db
+    return db.get_setting("audio_format") or "dialogue"
+
+
+def second_voice():
+    """The second speaker for dialogues: the chosen one, or another voice from the account."""
+    from . import db
+    v = db.get_setting("tts_voice_b")
+    first = current_voice()
+    if v and v != first and (v.startswith("gemini:") or config.ELEVENLABS_API_KEY):
+        return v
+    if config.ELEVENLABS_API_KEY:
+        for x in eleven_voices():
+            if f"eleven:{x['id']}" != first:
+                return f"eleven:{x['id']}"
+    return "gemini:Kore" if first != "gemini:Kore" else "gemini:Charon"
+
+
+DIALOGUE_WORDS = {"edition": 700, "digest": 450, "item": 350}
+
+
+def dialogue_script(material, kind):
+    """A lively two-host conversation (A = host who asks and links ideas, B = expert who explains)."""
+    from . import llm
+    words = DIALOGUE_WORDS.get(kind, 400)
+    tone = ("بلهجة خليجية محكية طبيعية ومهذبة" if style() == "gulf"
+            else "بالفصحى السلسة القريبة من لغة البودكاست، لا لغة الكتب")
+    prompt = (
+        "حوّل المادة التالية إلى حلقة صوتية شيّقة من بودكاست «مرشدي»، على شكل حوار بين مقدّمَين:\n"
+        "A: المضيف — فضولي، يطرح الأسئلة التي تخطر على بال المستمع، ويربط الأفكار ويلخّص.\n"
+        "B: الخبير — يشرح بوضوح، ويضرب أمثلة عملية من واقع الأعمال (ومن الخليج حين يناسب).\n\n"
+        f"الطول نحو {words} كلمة. الأسلوب {tone}. اجعله حيوياً وطبيعياً: أسئلة وأجوبة، تعقيبات قصيرة مثل "
+        "«صحيح» و«هذه نقطة مهمة»، لحظات دهشة، ونقاش ودي إن وُجدت آراء متعارضة. ابدأ بترحيب قصير يذكر ما ستتناوله "
+        "الحلقة، واختم بـ«خطوة اليوم» العملية ووداع قصير.\n"
+        "قواعد صارمة: لا تضف أي معلومة غير موجودة في المادة. لا يذكر أحدهما اسم الآخر. لا روابط ولا أرقام مصادر. "
+        "اكتب الأرقام كلمات كما تُنطق، والمصطلحات الأجنبية بحروف عربية كما تُلفظ. "
+        "كل سطر يبدأ بـ «A:» أو «B:» ثم الكلام فقط، دون أي عناوين أو وصف أو مؤثرات.\n\n"
+        f"<material>\n{material[:30000]}\n</material>")
+    out = llm.ask(prompt, model=config.CLAUDE_MAIN_MODEL, max_tokens=4000, note="dialogue script")
+    turns = []
+    for line in out.splitlines():
+        m = re.match(r"^\s*\**\s*([AB])\s*\**\s*[:：]\s*(.+)$", line.strip())
+        if not m:
+            continue
+        who, text = m.group(1), re.sub(r"[*_#]+", "", m.group(2)).strip()
+        if turns and turns[-1][0] == who:
+            turns[-1] = (who, turns[-1][1] + " " + text)
+        else:
+            turns.append((who, text))
+    return turns
+
+
+def _silence(ms):
+    return b"\x00\x00" * int(RATE * ms / 1000)
+
+
+def synthesize(text, kind="item"):
+    """Return (mp3_bytes, duration_seconds, peaks). Two-host dialogue by default; single narrator otherwise."""
     from concurrent.futures import ThreadPoolExecutor
     if not (config.ELEVENLABS_API_KEY or config.GEMINI_API_KEY):
         raise RuntimeError("لا يوجد مزوّد صوت: أضف ELEVENLABS_API_KEY")
     voice = current_voice()
-    text = make_script(clean_for_speech(text), voice)
-    if voice.startswith("eleven:"):
-        # sequential, each chunk told what comes before/after → one continuous, consistent narration
-        chunks = _chunks(text, size=4500 if eleven_model() != "eleven_multilingual_v2" else 2400)
-        pcm = b"".join(_speak(c, voice, chunks[i - 1] if i else "", chunks[i + 1] if i + 1 < len(chunks) else "")
-                       for i, c in enumerate(chunks))
-    else:
-        with ThreadPoolExecutor(max_workers=4) as pool:      # chunks in parallel, joined in order
-            pcm = b"".join(pool.map(lambda c: _speak(c, voice), _chunks(text)))
+    material = clean_for_speech(text)
+    pcm = b""
+    if audio_format() == "dialogue":
+        try:
+            turns = dialogue_script(material, kind)
+        except Exception as e:
+            log.warning("dialogue script failed: %s", e)
+            turns = []
+        if len(turns) >= 4:
+            voices = {"A": voice, "B": second_voice()}
+            parts = []
+            for who, line in turns:            # in order, each speaker with their own voice
+                parts.append(_speak(line, voices[who]))
+                parts.append(_silence(280))
+            pcm = b"".join(parts)
+    if not pcm:                                 # single narrator
+        if kind == "edition":
+            material = edition_script({"brief": material, "digests": []})
+        script = make_script(material, voice)
+        if voice.startswith("eleven:"):
+            chunks = _chunks(script, size=4500 if eleven_model() != "eleven_multilingual_v2" else 2400)
+            pcm = b"".join(_speak(c, voice, chunks[i - 1] if i else "", chunks[i + 1] if i + 1 < len(chunks) else "")
+                           for i, c in enumerate(chunks))
+        else:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                pcm = b"".join(pool.map(lambda c: _speak(c, voice), _chunks(script)))
     samples = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16)
     return to_mp3(pcm), len(samples) / RATE, peaks_from(samples)
 
