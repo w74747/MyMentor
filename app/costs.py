@@ -127,15 +127,20 @@ def remaining(provider):
     return float(amount) - float(s["c"])
 
 
+def daily_average():
+    week = float(db.spend_since(datetime.now(timezone.utc) - timedelta(days=7))["c"])
+    first = db.q("SELECT min(ts) AS t FROM usage WHERE ts >= now() - interval '7 days'", one=True)["t"]
+    days = max(1.0, (datetime.now(timezone.utc) - first).total_seconds() / 86400) if first else 7.0
+    return week / min(days, 7.0)
+
+
 def report():
     tz = ZoneInfo(config.TIMEZONE)
     today = db.spend_since(_local_midnight_utc())["c"]
     week = db.spend_since(datetime.now(timezone.utc) - timedelta(days=7))["c"]
     month_start = datetime.now(tz).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     month = db.spend_since(month_start.astimezone(timezone.utc))["c"]
-    first = db.q("SELECT min(ts) AS t FROM usage WHERE ts >= now() - interval '7 days'", one=True)["t"]
-    days = max(1.0, (datetime.now(timezone.utc) - first).total_seconds() / 86400) if first else 7.0
-    avg = float(week) / min(days, 7.0)
+    avg = daily_average()
     lines = ["💰 تقرير التكلفة (تقديري، محسوب من استهلاك كل طلب)", "",
              f"اليوم: {today:.3f}$  (السقف اليومي: {daily_budget():.2f}$)",
              f"آخر 7 أيام: {week:.2f}$  · المتوسط اليومي: {avg:.3f}$",
@@ -143,14 +148,7 @@ def report():
              "حسب المزوّد (آخر 30 يوماً):"]
     rows = db.spend_by_provider("now() - interval '30 days'")
     for r in rows:
-        extra = ""
-        if r["provider"] == "transcriptapi":
-            extra = f" · {int(r['units'])} رصيد"
-        elif r["provider"] == "elevenlabs":
-            extra = f" · {int(r['units']):,} حرف"
-        elif r["provider"] == "anthropic" and r["units"]:
-            extra = f" · {int(r['units'])} بحث ويب"
-        lines.append(f"• {PROVIDERS.get(r['provider'], r['provider'])}: {float(r['cost']):.3f}${extra}")
+        lines.append(_fmt_line(r))
     if not rows:
         lines.append("• لا يوجد استهلاك بعد")
     if config.ELEVENLABS_API_KEY:
@@ -175,3 +173,62 @@ def report():
     lines += ["", "لتحديث رصيد بعد الشحن: /balance anthropic 20 · /balance transcriptapi 1000",
               "لتغيير السقف اليومي: /budget 0.5"]
     return "\n".join(lines)
+
+
+def _fmt_line(r):
+    extra = ""
+    if r["provider"] == "transcriptapi":
+        extra = f" · {int(r['units'])} رصيد"
+    elif r["provider"] == "elevenlabs":
+        extra = f" · {int(r['units']):,} حرف"
+    elif r["provider"] == "anthropic" and r["units"]:
+        extra = f" · {int(r['units'])} بحث ويب"
+    return f"• {PROVIDERS.get(r['provider'], r['provider'])}: {float(r['cost']):.3f}${extra}"
+
+
+def alerts():
+    """Warnings for balances or quotas that are running low."""
+    out = []
+    avg = daily_average()
+    for p, label in PROVIDERS.items():
+        rem = remaining(p)
+        if rem is None:
+            continue
+        if p == "transcriptapi":
+            if rem < 50:
+                out.append(f"⚠️ رصيد {label} منخفض: {rem:.0f} رصيد متبقٍ")
+            continue
+        if rem <= 0:
+            out.append(f"⛔ رصيد {label} نفد تقريباً ({rem:.2f}$). اشحنه ثم سجّله: /balance {p} المبلغ")
+        elif p == "anthropic" and avg > 0 and rem / avg < 7:
+            out.append(f"⚠️ رصيد {label} يكفي نحو {rem / avg:.0f} أيام فقط ({rem:.2f}$)")
+        elif rem < 1:
+            out.append(f"⚠️ رصيد {label} منخفض: {rem:.2f}$")
+    if config.ELEVENLABS_API_KEY:
+        try:
+            from . import tts
+            u = tts.eleven_usage()
+            if u and u[1] and (u[1] - u[0]) / u[1] < 0.15:
+                out.append(f"⚠️ ElevenLabs: بقي {u[1] - u[0]:,} حرف فقط هذا الشهر ({100 * (u[1] - u[0]) / u[1]:.0f}%)")
+        except Exception:
+            pass
+    b = daily_budget()
+    if b > 0 and spent_today() >= 0.8 * b:
+        out.append(f"⚠️ إنفاق اليوم {spent_today():.2f}$ قارب السقف اليومي {b:.2f}$")
+    return out
+
+
+def daily_report():
+    tz = ZoneInfo(config.TIMEZONE)
+    now = datetime.now(tz)
+    rows = db.spend_by_provider("now() - interval '24 hours'")
+    total = sum(float(r["cost"]) for r in rows)
+    lines = [f"📊 التقرير اليومي للاستهلاك — {now:%Y-%m-%d}", ""]
+    warn = alerts()
+    if warn:
+        lines += warn + [""]
+    lines.append(f"آخر 24 ساعة: {total:.3f}$")
+    lines += [_fmt_line(r) for r in rows] or ["• لا يوجد استهلاك"]
+    lines.append("")
+    body = report().split("\n")
+    return "\n".join(lines + body[2:])

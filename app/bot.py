@@ -55,6 +55,7 @@ HELP = """أنا «مدار» 🛰️
 
 💰 التكلفة:
 /cost — تقرير الإنفاق والرصيد المتبقي
+/costreport 08:00 — وقت التقرير اليومي على تلجرام (أو off)
 /balance anthropic 7.5 — تسجيل رصيدك بعد الشحن
 /budget 0.6 — السقف اليومي بالدولار
 
@@ -207,6 +208,31 @@ def schedule_daily(app: Application, hhmm: str):
         job.schedule_removal()
     app.job_queue.run_daily(nightly_job, time=dtime(start.hour, start.minute, tzinfo=TZ), name="daily")
     log.info("agents start at %s, digest delivered at %s (%s)", start.strftime("%H:%M"), hhmm, config.TIMEZONE)
+
+
+DEFAULT_COST_REPORT_TIME = "08:00"
+
+
+async def cost_report_job(ctx):
+    oid = await asyncio.to_thread(owner_id)
+    if not oid:
+        return
+    try:
+        text = await asyncio.to_thread(costs.daily_report)
+    except Exception as e:
+        log.exception("cost report failed")
+        text = f"⚠️ تعذر إعداد تقرير الاستهلاك اليومي: {str(e)[:200]}"
+    await send(ctx.bot, int(oid), text)
+
+
+def schedule_cost_report(app: Application, hhmm: str):
+    for job in app.job_queue.get_jobs_by_name("cost_report"):
+        job.schedule_removal()
+    if hhmm == "off":
+        return
+    h, m = (int(x) for x in hhmm.split(":"))
+    app.job_queue.run_daily(cost_report_job, time=dtime(h, m, tzinfo=TZ), name="cost_report")
+    log.info("daily cost report at %s", hhmm)
 
 
 # ---------- commands ----------
@@ -483,6 +509,27 @@ async def cmd_cost(update: Update, ctx):
 
 
 @owner_only
+async def cmd_costreport(update: Update, ctx):
+    t = (ctx.args[0] if ctx.args else "").lower()
+    if t in ("off", "إيقاف", "ايقاف"):
+        await asyncio.to_thread(db.set_setting, "cost_report_time", "off")
+        schedule_cost_report(ctx.application, "off")
+        await update.message.reply_text("🔕 أوقفت تقرير الاستهلاك اليومي. لإعادته: /costreport 08:00")
+        return
+    if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", t):
+        cur = await asyncio.to_thread(db.get_setting, "cost_report_time", DEFAULT_COST_REPORT_TIME)
+        state = "موقوف" if cur == "off" else f"يصلك يومياً الساعة {cur}"
+        await update.message.reply_text(f"📊 تقرير الاستهلاك اليومي: {state}.\n"
+                                        "لتغيير الوقت: /costreport 21:00 · للإيقاف: /costreport off")
+        await send(ctx.bot, update.effective_chat.id, await asyncio.to_thread(costs.daily_report))
+        return
+    t = f"{int(t.split(':')[0]):02d}:{t.split(':')[1]}"
+    await asyncio.to_thread(db.set_setting, "cost_report_time", t)
+    schedule_cost_report(ctx.application, t)
+    await update.message.reply_text(f"📊 سيصلك تقرير الاستهلاك والأرصدة يومياً الساعة {t} بتوقيت {config.TIMEZONE}.")
+
+
+@owner_only
 async def cmd_balance(update: Update, ctx):
     prov = (ctx.args[0].lower() if ctx.args else "")
     try:
@@ -724,7 +771,7 @@ def build_app():
                      ("resume", cmd_resume), ("remove", cmd_remove), ("knowledge", cmd_knowledge),
                      ("time", cmd_time), ("run", cmd_run), ("status", cmd_status), ("ask", cmd_ask),
                      ("cost", cmd_cost), ("balance", cmd_balance), ("budget", cmd_budget), ("voice", cmd_voice), ("say", cmd_say),
-                     ("brain", cmd_brain), ("export", cmd_export), ("goal", cmd_goal)]:
+                     ("brain", cmd_brain), ("export", cmd_export), ("goal", cmd_goal), ("costreport", cmd_costreport)]:
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
@@ -734,3 +781,4 @@ def build_app():
 async def start_scheduler(app: Application):
     t = await asyncio.to_thread(db.get_setting, "digest_time", config.DEFAULT_DIGEST_TIME)
     schedule_daily(app, t)
+    schedule_cost_report(app, await asyncio.to_thread(db.get_setting, "cost_report_time", DEFAULT_COST_REPORT_TIME))
