@@ -7,7 +7,7 @@
 <link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="icon" href="/static/icon-192.png">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<title>مرشدي</title>
+<title>مدار</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -57,7 +57,17 @@ button{background:none;border:0;cursor:pointer}
 .cplay svg{width:16px;height:16px}
 .cplay.wait{background:var(--muted)}
 .card .cbody{padding-left:40px}
-.dot{width:9px;height:9px;border-radius:50%;background:var(--accent);flex:none;margin-top:6px}
+.search{width:100%;margin-top:10px;padding:9px 12px;border-radius:12px;border:1px solid var(--line);background:var(--card)}
+.tl{list-style:none;margin:0;padding:0 14px 0 0;border-right:2px solid var(--line)}
+.tl li{position:relative;padding:0 14px 14px 0;line-height:1.7;font-size:15px}
+.tl li::before{content:"";position:absolute;right:-21px;top:8px;width:10px;height:10px;border-radius:50%;background:var(--brand)}
+.tl .d{font-size:12.5px;color:var(--muted);font-weight:600}
+.tl .src{font-size:12.5px;color:var(--muted)}
+.vb{display:block;margin-top:4px;font-size:12.5px;padding:6px 9px;border-radius:10px;background:var(--soft)}
+.vb.differs{background:color-mix(in srgb,#e8590c 14%,var(--card))}
+.chg{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:8px;font-size:14.5px;line-height:1.7}
+.thr{display:inline-flex;gap:6px;align-items:center;margin:4px 0 0 6px;padding:5px 11px;border-radius:99px;background:var(--soft);color:var(--brand);font-size:13px;text-decoration:none}
+.dot{width:9px;height:9px;height:9px;border-radius:50%;background:var(--accent);flex:none;margin-top:6px}
 .pbar{height:3px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:4px}
 .pbar i{display:block;height:100%;background:var(--accent)}
 .empty{text-align:center;color:var(--muted);padding:60px 24px;line-height:1.9}
@@ -239,7 +249,7 @@ function load(meta, startAt) {
   P.cur = meta;
   audio.src = `/api/audio/${meta.kind}/${meta.id}.mp3?t=${T}`;
   audio.addEventListener('loadedmetadata', () => { if (startAt && startAt < audio.duration - 2) audio.currentTime = startAt; }, {once: true});
-  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({title: meta.title, artist: 'مرشدي',
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({title: meta.title, artist: 'مدار',
     artwork: [{src: meta.image || '/static/icon-512.png', sizes: '512x512'}]});
 }
 if ('mediaSession' in navigator) {
@@ -309,13 +319,17 @@ document.addEventListener('click', e => {
   const pb = e.target.closest('[data-play]');
   if (pb) { e.preventDefault(); e.stopPropagation(); const [k, i] = pb.dataset.play.split(':'); playFromCard(k, +i); return; }
   const a = e.target.closest('a[data-go]');
-  if (a) { e.preventDefault(); if (!page.kind) F.scroll = scrollY; go(a.getAttribute('href')); }
+  if (a) { e.preventDefault(); if (!page.kind && !page.brain) F.scroll = scrollY; go(a.getAttribute('href')); }
 });
 function route() {
   closeSheet();
   if (page.kind) saveScroll();
+  page.brain = false;
   const m = location.pathname.match(/^\/(item|digest|edition)\/(\d+)/);
-  if (m) openReader(m[1], +m[2]); else showFeed({reload: true});
+  const b = location.pathname.match(/^\/brain(?:\/(\d+))?/);
+  if (m) openReader(m[1], +m[2]);
+  else if (b) { page.kind = null; page.brain = true; paintPlayer(); b[1] ? openThread(+b[1]) : showBrain(); }
+  else showFeed({reload: true});
 }
 
 // ---------- inbox: newest on top, 10 per page, nothing is ever removed ----------
@@ -353,11 +367,12 @@ function renderFeed() {
   const filtered = F.topic || F.list || F.from || F.to;
   $('#app').innerHTML = `
   <div class="top">
-    <div class="brandrow"><div class="brand"><img src="/static/icon-192.png" alt="">مرشدي</div>
+    <div class="brandrow"><div class="brand"><img src="/static/icon-192.png" alt="">مدار</div>
       <button class="iconbtn" id="menuBtn" aria-label="المزيد">⋯</button></div>
     <div class="tabs">
       <button class="tab ${F.tab === 'editions' ? 'on' : ''}" data-tab="editions">📬 الملخصات</button>
       <button class="tab ${F.tab === 'items' ? 'on' : ''}" data-tab="items">📚 المصادر</button>
+      <a class="tab" data-go href="/brain" style="text-align:center;text-decoration:none">🧠 العقل</a>
     </div>
     <div class="filters">${filterChips()}</div>
   </div>
@@ -465,6 +480,71 @@ window.addEventListener('touchend', () => {
   else p.style.height = '0px';
 });
 
+// ---------- العقل: stories followed over time, with dated points and official checks ----------
+const B = {topic: '', q: '', page: 1};
+const VERD = {confirmed: '✅ أكّده مصدر رسمي', differs: '⚠️ المصدر الرسمي يذكر غير ذلك', unverified: '❔ لم نجد تأكيداً رسمياً'};
+async function showBrain() {
+  if (!TOKEN) return showFeed();
+  $('#app').innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  const q = new URLSearchParams({page: B.page});
+  if (B.topic) q.set('topic', B.topic);
+  if (B.q) q.set('q', B.q);
+  let d;
+  try { d = await api('/api/brain?' + q); } catch { $('#app').innerHTML = '<div class="empty">تعذر فتح العقل.</div>'; return; }
+  const cards = d.threads.map(t => `<a class="card" data-go href="/brain/${t.id}">
+    <div class="thumb" style="width:56px;height:56px;font-size:24px">🧠</div>
+    <div class="cbody" style="padding-left:0">
+      <div class="ctop"><div class="ctitle">${esc(t.title)}</div><span class="cdate">${when(t.updated_at)}</span></div>
+      <div class="cline">${esc(t.summary)}</div>
+      <div class="meta"><span class="tag">${esc(t.topic)}</span><span>${t.points} نقطة · ${t.sources} مصدر</span>${t.confirmed ? `<span>· ✅ ${t.confirmed} مؤكدة</span>` : ''}</div>
+    </div></a>`).join('');
+  $('#app').innerHTML = `
+  <div class="top">
+    <div class="brandrow"><div class="brand"><img src="/static/icon-192.png" alt="">مدار</div>
+      <a class="chip" href="/api/brain/export.zip?t=${T}" download>⬇︎ تصدير Obsidian</a></div>
+    <div class="tabs">
+      <a class="tab" data-go href="/" style="text-align:center;text-decoration:none">📬 الملخصات</a>
+      <button class="tab on">🧠 العقل</button>
+    </div>
+    <input class="search" id="bq" type="search" placeholder="ابحث في القصص والجهات…" value="${esc(B.q)}">
+    <div class="filters">${['', ...d.topics].map(t => `<button class="chip ${B.topic === t ? 'on' : ''}" data-bt="${esc(t)}">${t ? esc(t) : 'كل المواضيع'}</button>`).join('')}</div>
+  </div>
+  <div class="list">${cards || `<div class="empty">${B.q || B.topic ? 'لا شيء يطابق البحث.' : 'العقل فارغ حتى الآن.<br>مع كل ملخص جديد تُحفظ هنا القصص التي يتابعها مدار، ونقاطها المهمة مؤرخة ومصادرها، ويُربط كل جديد بما سبق.'}</div>`}</div>
+  ${pager(d)}
+  <div class="pinfo">${d.total ? `${d.total} قصة` : ''}</div>`;
+  $$('[data-bt]').forEach(b => b.onclick = () => { B.topic = b.dataset.bt; B.page = 1; showBrain(); });
+  $$('[data-page]').forEach(b => b.onclick = () => { B.page = +b.dataset.page; showBrain().then(() => scrollTo(0, 0)); });
+  $('#bq').onchange = e => { B.q = e.target.value.trim(); B.page = 1; showBrain(); };
+}
+async function openThread(id) {
+  $('#app').innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  let d;
+  try { d = await api('/api/brain/' + id); } catch { $('#app').innerHTML = '<div class="empty">تعذر فتح القصة.</div>'; return; }
+  const t = d.thread, src = Object.fromEntries(d.links.map(l => [l.id, l]));
+  const day = iso => new Date(iso).toLocaleDateString('ar', {day: 'numeric', month: 'short', year: 'numeric'});
+  const facts = d.facts.map(f => {
+    const s = src[f.item_id];
+    return `<li><div class="d">${esc(f.happened || day(f.created_at))}</div>${esc(f.fact)}
+      ${s ? `<div class="src"><a data-go href="/item/${s.id}">${KIND[s.kind] || ''} ${esc(s.title)}</a></div>` : ''}
+      ${f.verdict ? `<span class="vb ${f.verdict}">${VERD[f.verdict]}${f.ref_url ? ` — <a href="${esc(f.ref_url)}" target="_blank" rel="noopener">${esc(f.ref_title || 'المصدر الرسمي')} ↗</a>` : ''}${f.ref_note ? `<br>${esc(f.ref_note)}` : ''}</span>` : ''}</li>`;
+  }).join('');
+  const changes = d.links.filter(l => l.analysis).map(l => `<div class="chg"><div class="d" style="font-size:12.5px;color:var(--muted)">${day(l.created_at)} · ${esc(l.title)}</div>${esc(l.analysis)}</div>`).join('');
+  $('#app').innerHTML = `
+  <div class="reader">
+    <div class="rbar"><button class="iconbtn" id="backBtn" aria-label="رجوع">${ICON.back}</button><span class="sp"></span></div>
+    <div class="rbody">
+      <h1 class="rtitle">🧠 ${esc(t.title)}</h1>
+      <div class="rsrc"><span class="tag">${esc(t.topic)}</span><span>نتابعها منذ ${day(t.created_at)}</span><span>آخر تحديث ${day(t.updated_at)}</span></div>
+      <div class="quote">${esc(t.summary)}</div>
+      ${(t.entities || []).length ? `<div class="meta" style="margin:8px 0">${t.entities.map(e => `<span class="tag">${esc(e)}</span>`).join('')}</div>` : ''}
+      ${changes ? `<div class="sect"><h3>ما الذي تغيّر</h3>${changes}</div>` : ''}
+      <div class="sect"><h3>الخط الزمني</h3><ul class="tl">${facts || '<li>لا نقاط بعد.</li>'}</ul></div>
+    </div>
+  </div>`;
+  $('#backBtn').onclick = () => history.length > 1 ? history.back() : go('/brain');
+  window.scrollTo(0, 0);
+}
+
 // ---------- reader ----------
 async function openReader(kind, id) {
   page.kind = kind; page.id = id; page.data = null;
@@ -503,6 +583,7 @@ async function openReader(kind, id) {
         ${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">فتح المصدر ↗</a>` : ''}
         ${d.edition_id ? `<a data-go href="/edition/${d.edition_id}">↩ ملخص اليوم</a>` : ''}
       </div>
+      ${d.threads && d.threads.length ? `<div>${d.threads.map(t => `<a class="thr" data-go href="/brain/${t.id}">🧠 ${esc(t.title)}</a>`).join('')}</div>` : ''}
       ${d.line ? `<div class="quote">${esc(d.line)}</div>` : ''}
       <div class="text">${richText(d.text)}</div>
       ${d.topics ? `<div class="sect"><h3>المواضيع</h3><div class="list" style="padding:0">${d.topics.map(t => `<a class="card" data-go href="/digest/${t.id}"><div class="thumb" style="width:56px;height:56px;font-size:22px">🗞️</div><div class="cbody"><div class="ctitle" style="font-size:14.5px">${esc(t.topic)}</div><div class="cline">${esc(t.preview.replace(/\s+/g, ' '))}</div><div class="meta">${t.count} مصادر</div></div></a>`).join('')}</div></div>` : ''}

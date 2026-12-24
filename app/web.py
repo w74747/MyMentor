@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 from aiohttp import web
 
-from . import config, db, pdf, tts
+from . import brain, config, db, pdf, tts
 
 log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
@@ -99,7 +99,36 @@ async def item(request):
         "id": iid, "type": "item", "title": r["title"], "source": r["author"], "url": r["url"],
         "image": r["image_url"], "line": r["one_line"], "text": r["summary"], "kind": r["kind"],
         "topic": r["topic"], "created_at": _iso(r["created_at"]), "feedback": r["feedback"],
+        "threads": [{"id": t["id"], "title": t["title"]} for t in await asyncio.to_thread(
+            db.q, "SELECT t.id, t.title FROM thread_links l JOIN threads t ON t.id=l.thread_id WHERE l.item_id=%s", (iid,))],
         **(await _reader_extras("item", iid))})
+
+
+# ---------- العقل ----------
+def _plain(row):
+    return {k: (_iso(v) if hasattr(v, "isoformat") else v) for k, v in row.items() if k != "embedding"}
+
+
+async def brain_list(request):
+    q = request.query
+    d = await asyncio.to_thread(brain.threads, q.get("topic") or None, (q.get("q") or "").strip() or None,
+                                max(1, int(q.get("page", 1) or 1)), 15)
+    return web.json_response({**d, "threads": [_plain(t) for t in d["threads"]],
+                              "topics": await asyncio.to_thread(db.topics)})
+
+
+async def brain_thread(request):
+    d = await asyncio.to_thread(brain.thread, int(request.match_info["id"]))
+    if not d:
+        raise web.HTTPNotFound()
+    return web.json_response({"thread": _plain(d["thread"]), "facts": [_plain(f) for f in d["facts"]],
+                              "links": [_plain(l) for l in d["links"]]})
+
+
+async def brain_export(request):
+    data = await asyncio.to_thread(brain.export_zip)
+    return web.Response(body=data, content_type="application/zip", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote('مدار-العقل.zip')}"})
 
 
 async def digest(request):
@@ -207,7 +236,7 @@ async def audio_mp3(request):
     data = await asyncio.to_thread(db.get_audio_bytes, kind, ref_id)
     if data is None:
         raise web.HTTPNotFound()
-    return _ranged(request, data, "audio/mpeg", f"مرشدي-{kind}-{ref_id}.mp3")
+    return _ranged(request, data, "audio/mpeg", f"مدار-{kind}-{ref_id}.mp3")
 
 
 async def audio_voice(request):
@@ -216,7 +245,7 @@ async def audio_voice(request):
     if data is None:
         raise web.HTTPNotFound()
     ogg = await asyncio.to_thread(tts.mp3_to_voice, data)
-    return _ranged(request, ogg, "audio/ogg", f"مرشدي-{kind}-{ref_id}.ogg")
+    return _ranged(request, ogg, "audio/ogg", f"مدار-{kind}-{ref_id}.ogg")
 
 
 # ---------- PDF ----------
@@ -299,7 +328,7 @@ async def sw(request):
 
 def build_web():
     app = web.Application(middlewares=[auth])
-    for path in ("/", "/item/{id}", "/digest/{id}", "/edition/{id}"):
+    for path in ("/", "/item/{id}", "/digest/{id}", "/edition/{id}", "/brain", "/brain/{id}"):
         app.router.add_get(path, index)
     app.router.add_get("/sw.js", sw)
     app.router.add_get("/api/feed", feed)
@@ -319,6 +348,9 @@ def build_web():
     app.router.add_post("/api/progress", progress)
     app.router.add_post("/api/feedback", feedback)
     app.router.add_post("/api/run", run_extra)
+    app.router.add_get("/api/brain", brain_list)
+    app.router.add_get("/api/brain/export.zip", brain_export)
+    app.router.add_get("/api/brain/{id:\\d+}", brain_thread)
     app.router.add_get("/health", lambda r: web.Response(text="ok"))
     app.router.add_static("/static", STATIC)
     return app

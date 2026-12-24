@@ -10,7 +10,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from . import articles, config, costs, db, knowledge, llm, youtube
+from . import articles, brain, config, costs, db, knowledge, llm, youtube
 
 log = logging.getLogger(__name__)
 
@@ -190,14 +190,15 @@ def _learn_prompt(p, content, from_parts=False):
         f"<content>\n{content}\n</content>\n\n"
         "أجب بهذا الشكل بالضبط، بثلاثة أقسام:\n"
         "SCORE: رقم من 1 إلى 10 للقيمة المعرفية الفعلية (10 = عميق ومفيد جداً، 1 = سطحي أو تسويقي)\n"
-        "LINE: سطر واحد جذاب أقل من 25 كلمة يلخص أهم درس، ليظهر تحت العنوان\n"
+        "LINE: سطر واحد أقل من 25 كلمة يلخص الفكرة أو المعلومة الأهم، ليظهر تحت العنوان\n"
         "NOTES:\n"
         f"ملاحظات تعلّم دقيقة بـ{config.SUMMARY_LANGUAGE} (لا ملخصاً عاماً)، بفقرات قصيرة ونقاط تبدأ بـ «•»، "
         "في حدود 350 إلى 600 كلمة:\n"
         "- الفكرة المحورية في جملتين.\n"
         "- أهم الأفكار والأطر والنماذج، مع الأرقام والأمثلة المحددة إن وجدت.\n"
-        "- الدروس العملية القابلة للتطبيق.\n"
-        "- أي رأي مخالف للشائع أو تحفظ يستحق الانتباه.")
+        "- الحقائق والأرقام والتواريخ والجهات المذكورة بدقة، مع تمييز ما هو حقيقة موثقة عمّا هو رأي المتحدث.\n"
+        "- أي رأي مخالف للشائع أو تحفظ يستحق الانتباه.\n"
+        "لا تكتب نصائح أو دروساً مستفادة أو خطوات للتطبيق.")
 
 
 def parse_learned(text):
@@ -228,7 +229,7 @@ def learn_all(preps, use_batch=False):
                     f"هذا الجزء {n} من {len(parts)} من محتوى بعنوان «{c['title']}» من {c['source']}، "
                     f"ضمن متابعة موضوع: {p['agent']['topic']}.\n<content>\n{part}\n</content>\n\n"
                     f"اكتب بـ{config.SUMMARY_LANGUAGE} ملاحظات تفصيلية بكل الأفكار والأطر والأمثلة والأرقام "
-                    "والدروس العملية الواردة في هذا الجزء. ملاحظات فقط، دون مقدمة.")})
+                    "والحقائق الواردة في هذا الجزء. ملاحظات فقط، دون مقدمة ودون نصائح.")})
     log.info("learning: %d sources, %d requests (batch=%s)", len(preps), len(stage1), use_batch)
     res = llm.run_many(stage1, use_batch, note="learn")
     stage2 = []
@@ -267,31 +268,44 @@ def finalize(p, notes, score, one_line):
 
 
 # ---------- digests & knowledge ----------
-def _digest_prompt(topic, knowledge_text, learned):
+def _digest_prompt(topic, knowledge_text, learned, brain_text=""):
+    brain_part = ""
+    if brain_text:
+        brain_part = (
+            "\n\nومن «العقل» (ذاكرة المشروع): القصة التي ينتمي إليها كل مصدر، وما سبق أن تناولناه فيها بتواريخه، "
+            "ونتائج التحقق من المصادر الرسمية والموثوقة:\n<brain>\n" + brain_text + "\n</brain>\n")
+    link_rules = (
+        "- حين يكون المصدر تطوراً لقصة سبق تناولها: قل ذلك صراحة مع تاريخ ما سبق، ثم حلّل الفرق: ما الذي تغيّر، "
+        "ولماذا، وما دلالته. إن ناقض الجديد ما سبق فاذكر التناقض بوضوح.\n"
+        "- ادعم المعلومات المهمة بنتائج التحقق: اذكر الجهة الرسمية التي أكدت الرقم أو المعلومة، ونبّه بوضوح "
+        "إن ذكر المصدر الرسمي رقماً مختلفاً. لا تقدّم معلومة غير مؤكدة على أنها حقيقة.\n"
+        "- لا نصائح ولا دروس مستفادة ولا خطوات عملية.\n"
+        "- اختم بقسم «خلاصة تحليلية» في ثلاثة أسطر على الأكثر: ما الذي تغيّر اليوم، وما الذي يستحق المتابعة.\n"
+        "- ثم قائمة «المصادر»: [n] العنوان — الرابط، ثم «مصادر رسمية وموثوقة»: الجهة — الرابط، لكل تحقق ورد في العقل.\n")
     if learned and learned[0][0]["agent"].get("mode") == "news":
         blocks = "\n\n".join(f"[{i+1}] {p['cand']['title']} — {p['cand']['source']}\nالرابط: {p['cand']['url']}\n{notes}"
                                for i, (p, notes, score, _) in enumerate(learned))
         return (
             f"أنت محرر نشرة يومية عن: {topic}. هذه خلفيتك عن المستجدات السابقة:\n"
-            f"<knowledge>\n{knowledge_text or '(لا شيء بعد)'}\n</knowledge>\n\nوهذه أخبار اليوم:\n{blocks}\n\n"
-            f"اكتب بـ{config.SUMMARY_LANGUAGE} «أهم المستجدات» في ثلاثة أقسام قصيرة حسب المتوفر: «الاقتصاد»، "
-            "«المشاريع التنموية»، «السياسة». كل خبر في فقرة قصيرة: ماذا حدث ولماذا يهم، مع رقم المصدر [n]. "
-            "اربط بالخلفية السابقة حين يكون الخبر تطوراً لقصة سابقة. اختم بقائمة المصادر: [n] العنوان — الرابط. "
-            "نص عادي دون Markdown، ولا تتجاوز 2500 حرف.")
+            f"<knowledge>\n{knowledge_text or '(لا شيء بعد)'}\n</knowledge>{brain_part}\n\nوهذه أخبار اليوم:\n{blocks}\n\n"
+            f"اكتب بـ{config.SUMMARY_LANGUAGE} «أهم المستجدات» بأسلوب تحليلي مهني، في ثلاثة أقسام قصيرة حسب المتوفر: "
+            "«الاقتصاد»، «المشاريع التنموية»، «السياسة». كل خبر في فقرة قصيرة: ماذا حدث، ولماذا يهم، مع رقم المصدر [n].\n"
+            + link_rules +
+            "نص عادي دون Markdown، ولا تتجاوز 3200 حرف.")
     blocks = "\n\n".join(
         f"[{i+1}] {'🎥' if p['agent']['kind'] == 'youtube' else '📰'} {p['cand']['title']} — {p['cand']['source']}\n"
         f"الرابط: {p['cand']['url']}\nالتقييم: {score}/10\n{notes}"
         for i, (p, notes, score, _) in enumerate(learned))
     return (
-        f"أنت مرشد يتابع موضوع: {topic}. هذه معرفتك المتراكمة حتى الآن:\n"
-        f"<knowledge>\n{knowledge_text or '(لا شيء بعد — هذا أول يوم)'}\n</knowledge>\n\n"
+        f"أنت محلل يتابع موضوع: {topic}. هذه معرفتك المتراكمة حتى الآن:\n"
+        f"<knowledge>\n{knowledge_text or '(لا شيء بعد — هذا أول يوم)'}\n</knowledge>{brain_part}\n\n"
         f"وهذا ما تعلمته اليوم من فيديوهات ومقالات جديدة:\n{blocks}\n\n"
         f"اكتب بـ{config.SUMMARY_LANGUAGE} الملخص اليومي لهذا الموضوع، ليُقرأ على تلجرام ويُستمع إليه صوتياً:\n"
-        "- ابدأ بأهم 3 إلى 5 دروس جديدة اليوم، مرتبة حسب الأهمية، كل درس في فقرة قصيرة مع رقم المصدر [n].\n"
+        "- ابدأ بأهم 3 إلى 5 أفكار أو معلومات جديدة اليوم، مرتبة حسب الأهمية، كل منها في فقرة قصيرة مع رقم المصدر [n]، "
+        "بأسلوب تحليلي مهني.\n"
         "- ركّز على الجديد: لا تكرر فكرة موجودة في معرفتك السابقة إلا إذا أضاف اليوم جديداً أو ناقضها، وعندها قل ذلك صراحة.\n"
-        "- أضف قسماً قصيراً «للتطبيق» بخطوة أو خطوتين عمليتين.\n"
-        "- اختم بقائمة المصادر: [n] العنوان — الرابط.\n"
-        "نص عادي دون Markdown أو جداول، والرموز التعبيرية باعتدال. لا تتجاوز 3000 حرف.")
+        + link_rules +
+        "نص عادي دون Markdown أو جداول، ودون رموز تعبيرية. لا تتجاوز 3500 حرف.")
 
 
 def _knowledge_prompt(agent, learned):
@@ -323,9 +337,10 @@ def _brief_prompt(digests):
     body = "\n\n".join(f"### {d['topic']}\n{d['text']}" for d in digests)
     return (
         "هذه ملخصات اليوم في مواضيع يتابعها المستخدم:\n\n" + body + "\n\n"
-        f"اكتب بـ{config.SUMMARY_LANGUAGE} «رسالة اليوم» الموحدة التي ستصله مرة واحدة: سطر افتتاحي قصير، ثم أهم 5 إلى 7 "
-        "دروس من كل المواضيع مرتبة حسب الأهمية، كل درس في سطرين على الأكثر ويبدأ بـ «•» ويُختم باسم موضوعه بين قوسين، "
-        "ثم سطر «خطوة اليوم:» بخطوة عملية واحدة. دون روابط، ودون Markdown، وفي حدود 1500 حرف.")
+        f"اكتب بـ{config.SUMMARY_LANGUAGE} «رسالة اليوم» الموحدة التي ستصله مرة واحدة، بأسلوب نشرة تحليلية مهنية: "
+        "سطر افتتاحي قصير، ثم أهم 5 إلى 7 نقاط من كل المواضيع مرتبة حسب الأهمية، كل نقطة في سطرين على الأكثر وتبدأ بـ «•» "
+        "وتُختم باسم موضوعها بين قوسين، وإن كانت تطوراً لقصة سابقة فاذكر ذلك. ثم سطر «ما يستحق المتابعة:» بجملة واحدة. "
+        "لا نصائح ولا دروس ولا خطوات عملية. دون روابط، ودون Markdown، وفي حدود 1500 حرف.")
 
 
 def run_all(agent_ids=None, use_batch=False, edition_kind="daily"):
@@ -335,6 +350,7 @@ def run_all(agent_ids=None, use_batch=False, edition_kind="daily"):
     if agent_ids:
         agents = [a for a in agents if a["id"] in agent_ids]
     result = {"digests": [], "notes": [], "suggestions": [], "quiet": []}
+    run_started = datetime.now(timezone.utc)
     preps = []
     for a in agents:
         if costs.over_budget():
@@ -365,11 +381,17 @@ def run_all(agent_ids=None, use_batch=False, edition_kind="daily"):
         topic_agents[a["topic"]].append(a)
     result["quiet"] = [t for t in topic_agents if t not in by_topic]
 
+    brain_ctx = {}
+    for t, entries in by_topic.items():     # العقل: file each source under its story, check key claims, link to the past
+        try:
+            brain_ctx[t] = brain.update(t, entries, run_started)
+        except Exception as e:
+            log.warning("brain update failed for %s: %s", t, e)
     reqs = []
     for t, entries in by_topic.items():
         know = "\n\n".join(a["knowledge"] for a in topic_agents[t] if a["knowledge"])
-        reqs.append({"id": f"d{len(reqs)}", "topic": t, "prompt": _digest_prompt(t, know, entries),
-                     "model": config.CLAUDE_MAIN_MODEL, "max_tokens": 3000})
+        reqs.append({"id": f"d{len(reqs)}", "topic": t, "prompt": _digest_prompt(t, know, entries, brain_ctx.get(t, "")),
+                     "model": config.CLAUDE_MAIN_MODEL, "max_tokens": 4000})
     kreqs = [{"id": f"k{aid}", "prompt": _knowledge_prompt(entries[0][0]["agent"], entries),
               "model": config.CLAUDE_MAIN_MODEL, "max_tokens": 4000} for aid, entries in by_agent.items()]
     log.info("learned %d sources; writing %d digests", len(learned), len(reqs))

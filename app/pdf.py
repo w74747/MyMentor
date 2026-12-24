@@ -93,7 +93,7 @@ def build(kind, ref_id):
             body += f"<h2>{html.escape(d['topic'])}</h2>" + rich(d["text"])
         body += _sources([i for d in e["digests"] for i in d["item_ids"]])
     doc = f"""<html lang="ar" dir="rtl"><head><meta charset="utf-8"><style>{CSS}</style></head><body>
-      <div class="brand">مرشدي — ملخصات التعلّم اليومي</div>
+      <div class="brand">مدار — المتابعة والتحليل اليومي</div>
       <h1>{html.escape(title)}</h1><div class="meta">{html.escape(meta)}</div>{body}</body></html>"""
     pdf = HTML(string=doc, base_url=str(FONTS)).write_pdf()
     safe = re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "-")[:40] or "summary"

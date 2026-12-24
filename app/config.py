@@ -61,6 +61,9 @@ MIN_VIDEO_MINUTES = _int("MIN_VIDEO_MINUTES", 8)
 MAX_VIDEO_MINUTES = _int("MAX_VIDEO_MINUTES", 240)
 MIN_ARTICLE_CHARS = _int("MIN_ARTICLE_CHARS", 1500)
 WEB_SEARCHES_PER_RUN = _int("WEB_SEARCHES_PER_RUN", 2)
+# العقل: how many key claims per topic are checked against official / trusted sources each run
+VERIFY_CLAIMS_PER_TOPIC = _int("VERIFY_CLAIMS_PER_TOPIC", 3)
+VERIFY_SEARCHES_PER_TOPIC = _int("VERIFY_SEARCHES_PER_TOPIC", 3)
 # Haiku is priced higher above 100k prompt tokens: keep the full text under that
 # (long transcripts are read in parts of this size, then the notes are merged)
 PART_CHARS = _int("PART_CHARS", 120_000)

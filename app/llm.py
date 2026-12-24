@@ -149,3 +149,13 @@ def web_search_urls(prompt, max_uses=2, blocked_domains=None):
                 found.append({"url": url, "title": getattr(r, "title", "") or "",
                               "page_age": getattr(r, "page_age", "") or ""})
     return found
+
+
+def ask_with_search(prompt, max_uses=3, model=None, max_tokens=3000, note=""):
+    """One answer written after Claude searched the web itself (used to check claims against official sources)."""
+    model = model or config.CLAUDE_FAST_MODEL
+    tool = {"type": "web_search_20250305", "name": "web_search", "max_uses": max_uses}
+    resp = client().messages.create(model=model, max_tokens=max_tokens, tools=[tool],
+                                    messages=[{"role": "user", "content": prompt}])
+    costs.record_claude(model, resp.usage, note=note)
+    return _text(resp)

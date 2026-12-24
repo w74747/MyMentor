@@ -133,6 +133,40 @@ CREATE TABLE IF NOT EXISTS progress (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (kind, ref_id)
 );
+
+-- العقل: story threads, dated key points with official checks, and what changed each time
+CREATE TABLE IF NOT EXISTS threads (
+    id SERIAL PRIMARY KEY,
+    topic TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    entities JSONB NOT NULL DEFAULT '[]',
+    embedding REAL[],
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS threads_topic_idx ON threads(topic, updated_at DESC);
+CREATE TABLE IF NOT EXISTS facts (
+    id SERIAL PRIMARY KEY,
+    thread_id INT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    item_id INT REFERENCES items(id) ON DELETE SET NULL,
+    fact TEXT NOT NULL,
+    happened TEXT NOT NULL DEFAULT '',
+    needs_check BOOLEAN NOT NULL DEFAULT FALSE,
+    verdict TEXT NOT NULL DEFAULT '',
+    ref_title TEXT NOT NULL DEFAULT '',
+    ref_url TEXT NOT NULL DEFAULT '',
+    ref_note TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS facts_thread_idx ON facts(thread_id, created_at);
+CREATE TABLE IF NOT EXISTS thread_links (
+    thread_id INT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    item_id INT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    analysis TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (thread_id, item_id)
+);
 """
 
 
@@ -153,9 +187,9 @@ def init():
 
 
 def _speech_migration():
-    if get_setting("speech_version") != "dialogue-2":   # once per voice engine change: regenerate audio
+    if get_setting("speech_version") != "madar-1":   # once per voice engine change: regenerate audio
         q("DELETE FROM audio")
-        set_setting("speech_version", "dialogue-2")
+        set_setting("speech_version", "madar-1")
     q("DELETE FROM usage WHERE provider='azure-speech'")
     if (get_setting("tts_voice") or "").startswith("ar-"):
         q("DELETE FROM settings WHERE key='tts_voice'")

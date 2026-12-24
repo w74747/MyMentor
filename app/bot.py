@@ -14,7 +14,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Con
                           MessageHandler, filters)
 
 from . import agent as agent_mod
-from . import config, costs, db, knowledge, llm, tts, web, youtube
+from . import brain, config, costs, db, knowledge, llm, tts, web, youtube
 
 log = logging.getLogger(__name__)
 TZ = ZoneInfo(config.TIMEZONE)
@@ -23,8 +23,8 @@ KIND_WORDS = {"يوتيوب": "youtube", "فيديو": "youtube", "youtube": "yo
               "مقالات": "articles", "مقال": "articles", "articles": "articles"}
 KIND_LABEL = {"youtube": "🎥 فيديو", "articles": "📰 مقالات"}
 
-HELP = """أنا مرشدك الذكي 🤖
-وكلائي يتابعون يوتيوب والمقالات في مواضيعك، ويرسلون لك رسالة واحدة كل صباح، ولا يكررون أي مصدر. وإن أردت ملخصاً إضافياً اطلبه بـ /run
+HELP = """أنا «مدار» 🛰️
+وكلائي يتابعون يوتيوب والمقالات في مواضيعك، ويرسلون لك رسالة تحليلية واحدة كل صباح، ولا يكررون أي مصدر. وإن أردت ملخصاً إضافياً اطلبه بـ /run
 
 💬 الاستشارة: اكتب سؤالك مباشرة، وسأجيبك مما تعلمه الوكلاء مع المصادر.
 /ask رقم سؤال — اسأل وكيلاً محدداً
@@ -42,6 +42,11 @@ HELP = """أنا مرشدك الذكي 🤖
 /feed رقم رابط — خلاصة RSS لوكيل مقالات
 /pause رقم · /resume رقم · /remove رقم
 /knowledge رقم — ما تعلمه الوكيل
+
+🧠 العقل:
+/brain — أحدث القصص التي يتابعها مدار
+/brain كلمة — بحث في العقل (مثل: /brain تشاد)
+/export — ملف Obsidian بكل القصص والنقاط ومصادرها
 
 🔊 /voice — اختيار الصوت والأسلوب ونموذج ElevenLabs
 🎙️ /say نص — يُقرأ نصك حرفياً بالصوت المعتمد
@@ -227,7 +232,7 @@ async def cmd_app(update: Update, ctx):
         await update.message.reply_text("التطبيق غير مفعّل بعد: يحتاج نطاقاً عاماً للخدمة في Railway.")
         return
     await update.message.reply_text(
-        "📱 تطبيق مرشدي\n\n"
+        "📱 تطبيق مدار\n\n"
         f"افتح هذا الرابط في Chrome على جوالك:\n{link}\n\n"
         "ثم من قائمة Chrome (⋮) اختر «إضافة إلى الشاشة الرئيسية» أو «تثبيت التطبيق». "
         "سيظهر كأي تطبيق، ويحفظ مكانك في القراءة والاستماع.\n\n"
@@ -396,6 +401,29 @@ async def cmd_knowledge(update: Update, ctx):
         await update.message.reply_text("مثال: /knowledge 1")
         return
     await send(ctx.bot, update.effective_chat.id, f"🧠 معرفة «{a['name']}»:\n\n{a['knowledge'] or 'لم يتعلم شيئاً بعد.'}")
+
+
+@owner_only
+async def cmd_brain(update: Update, ctx):
+    q = " ".join(ctx.args).strip() or None
+    d = await asyncio.to_thread(brain.threads, None, q, 1, 12)
+    if not d["threads"]:
+        await update.message.reply_text("🧠 العقل فارغ حتى الآن." if not q else f"🧠 لا شيء في العقل عن «{q}».")
+        return
+    lines = [f"🧠 العقل — {d['total']} قصة" + (f" عن «{q}»" if q else "") + ":\n"]
+    for t in d["threads"]:
+        lines.append(f"• {t['title']} ({t['topic']})\n  {t['points']} نقطة · {t['sources']} مصدر · "
+                     f"{t['confirmed']} مؤكدة رسمياً · آخر تحديث {t['updated_at']:%Y-%m-%d}")
+    link = await asyncio.to_thread(web.app_link)
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("🧠 افتح العقل في التطبيق", url=link.replace("?", "brain?", 1) if "?" in link else link + "brain")]]) if link else None
+    await send(ctx.bot, update.effective_chat.id, "\n".join(lines), markup)
+
+
+@owner_only
+async def cmd_export(update: Update, ctx):
+    data = await asyncio.to_thread(brain.export_zip)
+    await ctx.bot.send_document(update.effective_chat.id, document=data, filename="مدار-العقل.zip",
+                                caption="🧠 العقل بصيغة Obsidian: فكّ الضغط وضع مجلد «مدار» داخل خزنتك.")
 
 
 @owner_only
@@ -682,7 +710,8 @@ def build_app():
                      ("channels", cmd_channels), ("unchannel", cmd_unchannel), ("pause", cmd_pause),
                      ("resume", cmd_resume), ("remove", cmd_remove), ("knowledge", cmd_knowledge),
                      ("time", cmd_time), ("run", cmd_run), ("status", cmd_status), ("ask", cmd_ask),
-                     ("cost", cmd_cost), ("balance", cmd_balance), ("budget", cmd_budget), ("voice", cmd_voice), ("say", cmd_say)]:
+                     ("cost", cmd_cost), ("balance", cmd_balance), ("budget", cmd_budget), ("voice", cmd_voice), ("say", cmd_say),
+                     ("brain", cmd_brain), ("export", cmd_export)]:
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
