@@ -43,6 +43,8 @@ HELP = """أنا «مدار» 🛰️
 /pause رقم · /resume رقم · /remove رقم
 /knowledge رقم — ما تعلمه الوكيل
 
+🎯 /goal — هدف المتابعة (الاستثمار في تشاد وCEMAC)
+
 🧠 العقل:
 /brain — أحدث القصص التي يتابعها مدار
 /brain كلمة — بحث في العقل (مثل: /brain تشاد)
@@ -404,6 +406,17 @@ async def cmd_knowledge(update: Update, ctx):
 
 
 @owner_only
+async def cmd_goal(update: Update, ctx):
+    text = " ".join(ctx.args).strip()
+    if text:
+        await asyncio.to_thread(db.set_setting, "focus_goal", text)
+        await update.message.reply_text("🎯 تم تحديث هدف المتابعة. سيختار الوكلاء المصادر ويحللونها في ضوئه من التشغيل القادم.")
+        return
+    g = await asyncio.to_thread(agent_mod.goal)
+    await update.message.reply_text(f"🎯 هدف المتابعة الحالي:\n{g}\n\nلتغييره: /goal ثم النص الجديد")
+
+
+@owner_only
 async def cmd_brain(update: Update, ctx):
     q = " ".join(ctx.args).strip() or None
     d = await asyncio.to_thread(brain.threads, None, q, 1, 12)
@@ -711,7 +724,7 @@ def build_app():
                      ("resume", cmd_resume), ("remove", cmd_remove), ("knowledge", cmd_knowledge),
                      ("time", cmd_time), ("run", cmd_run), ("status", cmd_status), ("ask", cmd_ask),
                      ("cost", cmd_cost), ("balance", cmd_balance), ("budget", cmd_budget), ("voice", cmd_voice), ("say", cmd_say),
-                     ("brain", cmd_brain), ("export", cmd_export)]:
+                     ("brain", cmd_brain), ("export", cmd_export), ("goal", cmd_goal)]:
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
