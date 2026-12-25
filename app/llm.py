@@ -47,14 +47,22 @@ def ask(prompt, system="", model=None, max_tokens=4000, note=""):
 
 def parse_json(text):
     """Pull the first JSON object/array out of a model reply."""
-    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
-    if m:
+    m = re.search(r"```(?:json)?\s*(.*?)(?:```|$)", text, re.S)
+    if m and ("{" in m.group(1) or "[" in m.group(1)):
         text = m.group(1)
     starts = [i for i in (text.find("{"), text.find("[")) if i != -1]
     if not starts:
         raise ValueError("no JSON found")
     end = max(text.rfind("}"), text.rfind("]"))
-    return json.loads(text[min(starts):end + 1])
+    try:
+        return json.loads(text[min(starts):end + 1])
+    except ValueError:
+        # Long Arabic replies sometimes carry an unescaped quote or get cut off at the end: repair what is there.
+        from json_repair import repair_json
+        out = repair_json(text[min(starts):], return_objects=True)
+        if not out:
+            raise ValueError("no JSON found")
+        return out
 
 
 JSON_SUFFIX = "\n\nأجب بـ JSON صالح فقط، دون أي نص آخر."

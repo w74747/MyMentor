@@ -94,7 +94,8 @@ def _file_prompt(topic, entries, candidates):
         '"check": true إن كانت ادعاءً واقعياً مهماً (رقم، قرار رسمي، إحصاء) يحسن التحقق منه من مصدر رسمي}], '
         '"change": "إن كانت القصة موجودة: ما الجديد أو المختلف مقارنة بما سبق في جملة أو جملتين، وإلا \\"\\"", '
         '"summary": "الحالة الحالية للقصة بعد هذه المادة في جملتين"}]}\n'
-        "قواعد: من 2 إلى 5 نقاط لكل مادة، حقائق وأرقام وقرارات وأفكار محورية فقط، دون نصائح أو دروس. "
+        "قواعد: لا تستخدم علامة التنصيص \" داخل النصوص (استعمل « » بدلاً منها)، وخمس جهات على الأكثر في entities. "
+        "من 2 إلى 4 نقاط لكل مادة، حقائق وأرقام وقرارات وأفكار محورية فقط، دون نصائح أو دروس. "
         "اربط بقصة موجودة فقط إن كانت فعلاً القصة نفسها، لا لمجرد تشابه الموضوع العام. "
         "مادتان جديدتان عن القصة نفسها تأخذان new_title نفسه. "
         f"اكتب النصوص بـ{config.SUMMARY_LANGUAGE}.")
@@ -108,7 +109,7 @@ def file_entries(topic, entries, run_started):
         cands.setdefault(c["id"], c)
     try:
         out = llm.ask_json(_file_prompt(topic, entries, list(cands.values())), model=config.CLAUDE_LEARN_MODEL,
-                           max_tokens=5000, note="brain filing")
+                           max_tokens=9000, note="brain filing")
     except Exception as e:
         log.warning("brain filing failed for %s: %s", topic, e)
         return {}
@@ -162,7 +163,7 @@ def _verify_prompt(topic, claims):
         "الإفصاحات الرسمية للشركات، الدراسات المحكّمة، ووكالات الأنباء الكبرى (رويترز، أسوشيتد برس، فرانس برس). "
         "تجنب المدونات والمنتديات ومواقع الرأي.\n\n"
         f"{lines}\n\n"
-        'أجب بـ JSON فقط: {"checks": [{"n": 1, "verdict": "confirmed" إن أكده مصدر رسمي أو موثوق، أو "differs" إن ذكر '
+        'بعد انتهاء البحث، اختم ردك بـ JSON فقط (لا تستخدم علامة التنصيص " داخل النصوص):  {"checks": [{"n": 1, "verdict": "confirmed" إن أكده مصدر رسمي أو موثوق، أو "differs" إن ذكر '
         'المصدر الرسمي رقماً أو معلومة مختلفة، أو "unverified" إن لم تجد مصدراً موثوقاً, "source": "اسم الجهة وعنوان الصفحة", '
         f'"url": "رابط الصفحة", "note": "جملة بـ{config.SUMMARY_LANGUAGE}: ما الذي يقوله المصدر الرسمي، خاصة عند الاختلاف"}}]}}')
 
@@ -178,8 +179,9 @@ def verify(topic, ctx):
         return
     try:
         text = llm.ask_with_search(_verify_prompt(topic, claims), max_uses=config.VERIFY_SEARCHES_PER_TOPIC,
-                                   max_tokens=3000, note="brain verify")
-        out = llm.parse_json(text)
+                                   max_tokens=4000, note="brain verify")
+        i = text.rfind('{"checks"')
+        out = llm.parse_json(text[i:] if i >= 0 else text)
     except Exception as e:
         log.warning("verification failed for %s: %s", topic, e)
         return

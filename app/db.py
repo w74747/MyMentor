@@ -187,9 +187,9 @@ def init():
 
 
 def _speech_migration():
-    if get_setting("speech_version") != "madar-1":   # once per voice engine change: regenerate audio
+    if get_setting("speech_version") != "madar-2":   # once per voice engine change: regenerate audio
         q("DELETE FROM audio")
-        set_setting("speech_version", "madar-1")
+        set_setting("speech_version", "madar-2")
     q("DELETE FROM usage WHERE provider='azure-speech'")
     if (get_setting("tts_voice") or "").startswith("ar-"):
         q("DELETE FROM settings WHERE key='tts_voice'")

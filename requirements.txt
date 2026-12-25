@@ -9,3 +9,4 @@ trafilatura>=2.0
 youtube-transcript-api>=1.2
 numpy>=1.26
 weasyprint>=62
+json-repair>=0.30

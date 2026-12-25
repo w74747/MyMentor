@@ -346,7 +346,7 @@ def dialogue_script(material, kind):
         "اكتب الأرقام كلمات كما تُنطق، والمصطلحات الأجنبية بحروف عربية كما تُلفظ. "
         "كل سطر يبدأ بـ «A:» أو «B:» ثم الكلام فقط، دون أي عناوين أو وصف أو مؤثرات.\n\n"
         f"<material>\n{material[:30000]}\n</material>")
-    out = llm.ask(prompt, model=config.CLAUDE_MAIN_MODEL, max_tokens=4000, note="dialogue script")
+    out = llm.ask(prompt, model=config.CLAUDE_MAIN_MODEL, max_tokens=6000, note="dialogue script")
     turns = []
     for line in out.splitlines():
         m = re.match(r"^\s*\**\s*([AB])\s*\**\s*[:：]\s*(.+)$", line.strip())
@@ -360,14 +360,26 @@ def dialogue_script(material, kind):
     return turns
 
 
+# Arabic speech runs at roughly 12–15 characters a second. A dialogue request that comes back far shorter than its
+# text was cut off by the model (it happens now and then with long multi-speaker requests), so it is redone.
+CHARS_PER_SECOND = 14
+MIN_AUDIO_RATIO = 0.55
+GROUP_CHARS = 1200
+
+
+def _pcm_seconds(pcm):
+    return len(pcm) / 2 / RATE
+
+
 def _dialogue_eleven(turns, voices):
-    """Text-to-Dialogue: up to ~1,900 characters of turns per request (the API's limit is 2,000), each request
-    linked to the previous ones, Arabic fixed, same seed → one consistent conversation."""
+    """Text-to-Dialogue in groups of ~1,200 characters of turns (the API takes up to 2,000), each request linked to
+    the previous ones, Arabic fixed, same seed → one consistent conversation. Every group's audio is checked against
+    the length of its text: a group that comes back cut short is redone once, then read turn by turn."""
     import httpx
     model = eleven_model() if eleven_model() != "eleven_multilingual_v2" else "eleven_v4"
     groups, cur, size = [], [], 0
     for who, line in turns:
-        if cur and size + len(line) > 1900:
+        if cur and size + len(line) > GROUP_CHARS:
             groups.append(cur)
             cur, size = [], 0
         cur.append((who, line[:1900]))
@@ -375,18 +387,37 @@ def _dialogue_eleven(turns, voices):
     if cur:
         groups.append(cur)
     pcm, ids = [], []
-    for g in groups:
-        body = {"inputs": [{"text": t, "voice_id": voices[w].split(":", 1)[1]} for w, t in g],
-                "model_id": model, "language_code": "ar", "seed": SEED}
-        if ids:
-            body["previous_request_ids"] = ids[-3:]
-        r = httpx.post(f"{_EL}/v1/text-to-dialogue", headers=_el_headers(), json=body, timeout=300)
-        if r.status_code >= 400:
-            raise RuntimeError(_el_error(r))
-        if r.headers.get("request-id"):
-            ids.append(r.headers["request-id"])
-        costs.record_units("elevenlabs", sum(len(t) for _, t in g), 0.0, "dialogue characters")
-        pcm.append(_mp3_to_pcm(r.content))
+    for n, g in enumerate(groups, 1):
+        chars = sum(len(t) for _, t in g)
+        expected = chars / CHARS_PER_SECOND
+        got = b""
+        for attempt in (1, 2):
+            body = {"inputs": [{"text": t, "voice_id": voices[w].split(":", 1)[1]} for w, t in g],
+                    "model_id": model, "language_code": "ar", "seed": SEED + attempt - 1}
+            if ids:
+                body["previous_request_ids"] = ids[-3:]
+            r = httpx.post(f"{_EL}/v1/text-to-dialogue", headers=_el_headers(), json=body, timeout=300)
+            if r.status_code >= 400:
+                raise RuntimeError(_el_error(r))
+            costs.record_units("elevenlabs", chars, 0.0, "dialogue characters")
+            got = _mp3_to_pcm(r.content)
+            secs = _pcm_seconds(got)
+            log.info("dialogue group %d/%d: %d chars → %.0fs of audio (expected ~%.0fs, attempt %d)",
+                     n, len(groups), chars, secs, expected, attempt)
+            if secs >= MIN_AUDIO_RATIO * expected:
+                if r.headers.get("request-id"):
+                    ids.append(r.headers["request-id"])
+                break
+            log.warning("dialogue group %d came back cut short (%.0fs for ~%.0fs)", n, secs, expected)
+            got = b""
+        if not got:                     # still short: read this group's turns one by one, each in its own voice
+            parts = []
+            for who, line in g:
+                parts.append(_speak(line, voices[who]))
+                parts.append(_silence(280))
+            got = b"".join(parts)
+            log.info("dialogue group %d read turn by turn: %.0fs", n, _pcm_seconds(got))
+        pcm.append(got)
         pcm.append(_silence(250))
     return b"".join(pcm)
 
@@ -409,6 +440,7 @@ def synthesize(text, kind="item"):
         except Exception as e:
             log.warning("dialogue script failed: %s", e)
             turns = []
+        log.info("dialogue script (%s): %d turns, %d characters", kind, len(turns), sum(len(t) for _, t in turns))
         if len(turns) >= 4:
             voices = {"A": voice, "B": second_voice()}
             if voices["A"].startswith("eleven:") and voices["B"].startswith("eleven:"):
@@ -434,6 +466,7 @@ def synthesize(text, kind="item"):
             with ThreadPoolExecutor(max_workers=4) as pool:
                 pcm = b"".join(pool.map(lambda c: _speak(c, voice), _chunks(script)))
     samples = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16)
+    log.info("audio ready (%s): %.0fs", kind, len(samples) / RATE)
     return to_mp3(pcm), len(samples) / RATE, peaks_from(samples)
 
 
