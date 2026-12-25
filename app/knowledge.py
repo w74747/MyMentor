@@ -55,19 +55,28 @@ def index_item(item_id, agent_id, title, summary, content):
     db.save_chunks(item_id, agent_id, chunks, vectors)
 
 
-def backfill_embeddings(limit=2000):
-    """Embed chunks saved while Gemini was unavailable (e.g. an invalid key)."""
-    rows = db.q("SELECT id, text FROM chunks WHERE embedding IS NULL ORDER BY id LIMIT %s", (limit,))
-    if not rows or not config.GEMINI_API_KEY:
+def backfill_embeddings(batch=300, rounds=40):
+    """Embed chunks saved while Gemini was unavailable (an invalid key, no credit). Works in batches and pauses a
+    minute whenever Google's per-minute limit is reached, until nothing is left."""
+    import time
+    total = 0
+    if not config.GEMINI_API_KEY:
         return 0
-    vecs = embed([r["text"] for r in rows])
-    done = 0
-    for r, v in zip(rows, vecs):
-        if v is not None:
-            db.q("UPDATE chunks SET embedding=%s WHERE id=%s", (v, r["id"]))
-            done += 1
-    log.info("backfilled %d/%d embeddings", done, len(rows))
-    return done
+    for _ in range(rounds):
+        rows = db.q("SELECT id, text FROM chunks WHERE embedding IS NULL ORDER BY id LIMIT %s", (batch,))
+        if not rows:
+            break
+        vecs = embed([r["text"] for r in rows])
+        done = 0
+        for r, v in zip(rows, vecs):
+            if v is not None:
+                db.q("UPDATE chunks SET embedding=%s WHERE id=%s", (v, r["id"]))
+                done += 1
+        total += done
+        log.info("backfilled %d/%d embeddings (total %d)", done, len(rows), total)
+        if done < len(rows):
+            time.sleep(65)      # per-minute limit reached (or Gemini unavailable): wait and try again
+    return total
 
 
 def retrieve(question, agent_id=None, k=12):
