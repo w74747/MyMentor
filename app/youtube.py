@@ -133,7 +133,10 @@ def _transcript_api(video_id):
     r = httpx.get("https://transcriptapi.com/api/v2/youtube/transcript",
                   params={"video_url": video_id, "language": "ar,en,asr"},
                   headers={"Authorization": f"Bearer {config.TRANSCRIPT_API_KEY}"}, timeout=90)
+    if r.status_code == 402:
+        costs.mark_out("transcriptapi")
     r.raise_for_status()
+    costs.clear_out("transcriptapi")
     costs.record_units("transcriptapi", 1, costs.TRANSCRIPT_CREDIT_USD, "transcript")
     return " ".join(s.get("text", "") for s in r.json().get("transcript", [])).strip()
 
@@ -170,7 +173,7 @@ def get_content(video):
     """Return (text, method): hosted transcript → direct transcript → Gemini listening."""
     from . import db
     vid, errors = video["id"], []
-    if config.TRANSCRIPT_API_KEY:
+    if config.TRANSCRIPT_API_KEY and not costs.is_out("transcriptapi"):
         try:
             t = _transcript_api(vid)
             if len(t) > 500:

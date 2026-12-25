@@ -93,7 +93,10 @@ def from_exa(agent):
         try:
             r = httpx.post("https://api.exa.ai/search", timeout=60,
                            headers={"x-api-key": config.EXA_API_KEY, "Content-Type": "application/json"}, json=body)
+            if r.status_code == 402:
+                costs.mark_out("exa")
             r.raise_for_status()
+            costs.clear_out("exa")
             costs.record_units("exa", 1, costs.EXA_SEARCH_USD, "search")
         except Exception as e:
             log.warning("exa search failed: %s", e)

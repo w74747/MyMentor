@@ -110,8 +110,26 @@ PROVIDERS = {"anthropic": "Anthropic (Claude)", "transcriptapi": "TranscriptAPI"
              "exa": "Exa", "gemini": "Gemini", "elevenlabs": "ElevenLabs"}
 
 
+def mark_out(provider):
+    """A provider refused a request for lack of credit (HTTP 402): remembered for the daily report."""
+    if not db.get_setting(f"out_of_credit:{provider}"):
+        db.set_setting(f"out_of_credit:{provider}", datetime.now(timezone.utc).isoformat())
+
+
+def clear_out(provider):
+    if db.get_setting(f"out_of_credit:{provider}"):
+        db.q("DELETE FROM settings WHERE key=%s", (f"out_of_credit:{provider}",))
+
+
+def is_out(provider, hours=6):
+    """True for a few hours after a 402, so the run skips a provider that has no credit left."""
+    at = db.get_setting(f"out_of_credit:{provider}")
+    return bool(at) and datetime.now(timezone.utc) - datetime.fromisoformat(at) < timedelta(hours=hours)
+
+
 def set_balance(provider, amount):
     db.set_setting(f"balance:{provider}", amount)
+    clear_out(provider)
     db.set_setting(f"balance_at:{provider}", datetime.now(timezone.utc).isoformat())
 
 
@@ -189,6 +207,11 @@ def _fmt_line(r):
 def alerts():
     """Warnings for balances or quotas that are running low."""
     out = []
+    for p, label in PROVIDERS.items():
+        at = db.get_setting(f"out_of_credit:{p}")
+        if at:
+            out.append(f"⛔ نفد رصيد {label}: يرفض الطلبات منذ {datetime.fromisoformat(at).astimezone(ZoneInfo(config.TIMEZONE)):%Y-%m-%d %H:%M}. "
+                       f"اشحنه ثم سجّله: /balance {p} الرصيد")
     avg = daily_average()
     for p, label in PROVIDERS.items():
         rem = remaining(p)
