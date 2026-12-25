@@ -336,3 +336,12 @@ def export_zip():
             md += ["", "## المصادر"] + [f"- [{l['title']}]({l['url']})" for l in d["links"]]
             z.writestr(f"مدار/{_fname(t['topic'] or 'عام')}/{names[r['id']]}.md", "\n".join(md) + "\n")
     return buf.getvalue()
+
+
+def backfill_thread_embeddings():
+    """Give story threads saved while embeddings were unavailable their vectors (runs at startup)."""
+    rows = db.q("SELECT id, title, summary FROM threads WHERE embedding IS NULL ORDER BY id LIMIT 500")
+    for r in rows:
+        _save_thread_embedding(r["id"], r["title"], r["summary"])
+    if rows:
+        log.info("thread embeddings backfilled for %d threads", len(rows))

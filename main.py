@@ -4,7 +4,7 @@ import sys
 
 from aiohttp import web as aioweb
 
-from app import config, db, seeds
+from app import brain, config, db, seeds
 from app.bot import build_app, start_scheduler
 from app.web import build_web
 
@@ -30,6 +30,7 @@ async def main():
     # embed anything saved while Gemini was unavailable
     from app import knowledge
     asyncio.get_running_loop().run_in_executor(None, knowledge.backfill_embeddings)
+    asyncio.get_running_loop().run_in_executor(None, brain.backfill_thread_embeddings)
 
     # telegram bot + daily schedule
     bot = build_app()
