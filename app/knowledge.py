@@ -59,7 +59,7 @@ def backfill_embeddings(batch=300, rounds=40):
     """Embed chunks saved while Gemini was unavailable (an invalid key, no credit). Works in batches and pauses a
     minute whenever Google's per-minute limit is reached, until nothing is left."""
     import time
-    total = 0
+    total, empty = 0, 0
     if not config.GEMINI_API_KEY:
         return 0
     for _ in range(rounds):
@@ -74,6 +74,9 @@ def backfill_embeddings(batch=300, rounds=40):
                 done += 1
         total += done
         log.info("backfilled %d/%d embeddings (total %d)", done, len(rows), total)
+        empty = empty + 1 if done == 0 else 0
+        if empty >= 2:          # Gemini keeps refusing (no credit or bad key): stop, the next start tries again
+            break
         if done < len(rows):
             time.sleep(65)      # per-minute limit reached (or Gemini unavailable): wait and try again
     return total
