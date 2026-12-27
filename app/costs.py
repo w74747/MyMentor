@@ -255,3 +255,32 @@ def daily_report():
     lines.append("")
     body = report().split("\n")
     return "\n".join(lines + body[2:])
+
+
+TASKS = {
+    "select": "اختيار المصادر", "select news": "اختيار الأخبار", "learn": "قراءة المصادر وتلخيصها",
+    "learn retry": "قراءة المصادر (إعادة)", "learn merge": "دمج أجزاء المصادر الطويلة",
+    "digest+knowledge": "ملخصات المواضيع والمعرفة", "brief": "رسالة اليوم", "brain filing": "العقل: حفظ القصص",
+    "brain verify": "العقل: التحقق الرسمي", "dialogue script": "نص الحوار الصوتي", "episode script": "نص النشرة الصوتية",
+    "speech script": "نص صوتي", "Q&A": "الإجابة عن أسئلتك", "web search": "بحث ويب عن مصادر",
+    "listen video": "الاستماع لفيديو (Gemini)", "dialogue characters": "أحرف الحوار الصوتي", "search": "بحث Exa",
+    "transcript": "نصوص الفيديو", "embedding": "الفهرسة والبحث الدلالي",
+}
+
+
+def breakdown(days=7):
+    """Spend by task over the last days, most expensive first: shows where savings matter."""
+    rows = db.q("""SELECT provider, CASE WHEN note LIKE 'learn%%' THEN split_part(note, ':', 1) ELSE note END AS task,
+                   sum(cost_usd) AS cost, count(*) AS n FROM usage WHERE ts >= now() - (%s || ' days')::interval
+                   GROUP BY 1, 2 ORDER BY 3 DESC""", (str(days),))
+    total = sum(float(r["cost"]) for r in rows) or 0.0
+    lines = [f"🔎 الإنفاق حسب المهمة — آخر {days} أيام: {total:.2f}$ (متوسط {total / days:.2f}$ يومياً)", ""]
+    for r in rows:
+        c = float(r["cost"])
+        if c < 0.005:
+            continue
+        label = TASKS.get((r["task"] or "").strip(), r["task"] or "أخرى")
+        lines.append(f"• {label} ({PROVIDERS.get(r['provider'], r['provider'])}): {c:.2f}$ — {100 * c / total:.0f}% · {r['n']} طلب")
+    if config.ELEVENLABS_API_KEY:
+        lines += ["", "ElevenLabs اشتراك شهري ثابت، وتكلفته لا تظهر هنا."]
+    return "\n".join(lines)

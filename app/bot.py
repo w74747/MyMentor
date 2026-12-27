@@ -55,6 +55,7 @@ HELP = """أنا «مدار» 🛰️
 
 💰 التكلفة:
 /cost — تقرير الإنفاق والرصيد المتبقي
+/cost تفصيل — الإنفاق حسب كل مهمة (آخر 7 أيام)
 /costreport 08:00 — وقت التقرير اليومي على تلجرام (أو off)
 /balance anthropic 7.5 — تسجيل رصيدك بعد الشحن
 /budget 0.6 — السقف اليومي بالدولار
@@ -505,6 +506,10 @@ async def cmd_status(update: Update, ctx):
 
 @owner_only
 async def cmd_cost(update: Update, ctx):
+    if ctx.args and ctx.args[0] in ("تفصيل", "details", "تفاصيل"):
+        days = int(ctx.args[1]) if len(ctx.args) > 1 and ctx.args[1].isdigit() else 7
+        await send(ctx.bot, update.effective_chat.id, await asyncio.to_thread(costs.breakdown, days))
+        return
     await send(ctx.bot, update.effective_chat.id, await asyncio.to_thread(costs.report))
 
 
