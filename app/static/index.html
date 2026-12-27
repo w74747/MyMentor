@@ -151,6 +151,7 @@ button{background:none;border:0;cursor:pointer}
 .mini .mp i{display:block;height:100%;background:#fff}
 .mini button{width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.15);display:grid;place-items:center}
 .mini svg{width:18px;height:18px;fill:currentColor}
+.sect h3 .chip{float:left;font-size:13px;padding:6px 12px;margin-top:-4px}
 .spin{width:16px;height:16px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:s 1s linear infinite;display:inline-block;vertical-align:middle}
 @keyframes s{to{transform:rotate(360deg)}}
 </style>
@@ -160,6 +161,7 @@ button{background:none;border:0;cursor:pointer}
 <div class="mini" id="mini">
   <img id="miniImg" alt="">
   <div style="flex:1;min-width:0" id="miniOpen"><div class="mt" id="miniTitle"></div><div class="mp"><i id="miniBar"></i></div></div>
+  <button id="miniNext" aria-label="التالي" style="display:none"><svg viewBox="0 0 24 24"><path d="M6 6l8.5 6L6 18zM16 6h2v12h-2z"/></svg></button>
   <button id="miniBtn" aria-label="تشغيل/إيقاف"></button>
 </div>
 <div class="veil" id="veil"></div>
@@ -244,6 +246,7 @@ function saveProgress(force) {
   fetch('/api/progress?t=' + T, {method: 'POST', keepalive: true, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).catch(() => {});
 }
 function load(meta, startAt) {
+  if (!meta.queue) Q.list = [];          // starting something by hand ends "play all"
   if (P.cur && P.cur.kind === meta.kind && P.cur.id === meta.id) return;
   saveProgress(true);
   P.cur = meta;
@@ -257,11 +260,53 @@ if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('pause', () => audio.pause());
   navigator.mediaSession.setActionHandler('seekbackward', () => audio.currentTime -= 15);
   navigator.mediaSession.setActionHandler('seekforward', () => audio.currentTime += 15);
+  navigator.mediaSession.setActionHandler('nexttrack', () => { if (inQueue()) nextInQueue(); });
+}
+
+// ---------- play all: one after another, the next one prepared while the current one plays ----------
+const Q = {list: [], i: -1};
+const prepared = {};
+const inQueue = () => Q.list.length && P.cur && Q.list[Q.i] && P.cur.kind === Q.list[Q.i].kind && P.cur.id === Q.list[Q.i].id;
+async function prepare(kind, id) {
+  let r = await post(`/api/audio/${kind}/${id}`);
+  while (r.status === 'pending') { await new Promise(res => setTimeout(res, 3000)); r = await api(`/api/audio/${kind}/${id}/status`); }
+  if (r.status !== 'ready') throw new Error(r.error || 'تعذر تجهيز الصوت');
+  return r;
+}
+function prep(t) {
+  const k = t.kind + ':' + t.id;
+  return prepared[k] || (prepared[k] = prepare(t.kind, t.id).catch(e => { delete prepared[k]; throw e; }));
+}
+async function playQueue(list, btn) {
+  if (!list.length) return;
+  Q.list = list; Q.i = -1;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> جاري التجهيز'; }
+  await nextInQueue();
+  if (btn) { btn.disabled = false; btn.textContent = '▶ تشغيل الكل'; }
+}
+async function nextInQueue() {
+  const list = Q.list;
+  while (Q.list === list && ++Q.i < list.length) {
+    const t = list[Q.i];
+    let r;
+    try {
+      if (!prepared[t.kind + ':' + t.id]) toast(`جاري تجهيز «${t.title}»… قد يستغرق دقيقة`);
+      r = await prep(t);
+    } catch (e) { toast(`تعذر تجهيز «${t.title}»، ننتقل للتالي`); continue; }
+    if (Q.list !== list) return;      // stopped while it was being prepared
+    load({...t, duration: r.duration, queue: true}, 0);
+    audio.playbackRate = +(localStorage.getItem('rate') || 1);
+    audio.play().catch(() => toast('اضغط ▶ للمتابعة'));
+    if (list[Q.i + 1]) prep(list[Q.i + 1]).catch(() => {});
+    paintPlayer();
+    return;
+  }
+  if (Q.list === list) { Q.list = []; Q.i = -1; toast('انتهى تشغيل الكل'); paintPlayer(); }
 }
 audio.addEventListener('timeupdate', () => { saveProgress(false); paintPlayer(); });
 audio.addEventListener('pause', () => { saveProgress(true); paintPlayer(); });
 audio.addEventListener('play', paintPlayer);
-audio.addEventListener('ended', () => { saveProgress(true); paintPlayer(); });
+audio.addEventListener('ended', () => { saveProgress(true); paintPlayer(); if (inQueue()) nextInQueue(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveProgress(true); });
 window.addEventListener('pagehide', () => saveProgress(true));
 const mine = () => P.cur && page.kind && P.cur.kind === page.kind && P.cur.id === page.id;
@@ -269,7 +314,8 @@ function paintPlayer() {
   const on = P.cur && audio.src;
   $('#mini').classList.toggle('on', !!on && !mine());
   if (on) {
-    $('#miniTitle').textContent = P.cur.title;
+    $('#miniTitle').textContent = (inQueue() ? `(${Q.i + 1}/${Q.list.length}) ` : '') + P.cur.title;
+    $('#miniNext').style.display = inQueue() && Q.i < Q.list.length - 1 ? 'grid' : 'none';
     $('#miniImg').src = P.cur.image || '/static/icon-192.png';
     $('#miniBar').style.width = (audio.duration ? 100 * audio.currentTime / audio.duration : 0) + '%';
     $('#miniBtn').innerHTML = audio.paused ? ICON.play : ICON.pause;
@@ -278,6 +324,7 @@ function paintPlayer() {
   if (!page.kind && paintPlayer.last !== `${P.cur && P.cur.id}:${audio.paused}`) { paintPlayer.last = `${P.cur && P.cur.id}:${audio.paused}`; refreshCardButtons(); }
 }
 $('#miniBtn').onclick = () => audio.paused ? audio.play() : audio.pause();
+$('#miniNext').onclick = () => { if (inQueue()) nextInQueue(); };
 $('#miniOpen').onclick = () => P.cur && go(`/${P.cur.kind}/${P.cur.id}`);
 
 // ---------- router ----------
@@ -586,8 +633,8 @@ async function openReader(kind, id) {
       ${d.threads && d.threads.length ? `<div>${d.threads.map(t => `<a class="thr" data-go href="/brain/${t.id}">🧠 ${esc(t.title)}</a>`).join('')}</div>` : ''}
       ${d.line ? `<div class="quote">${esc(d.line)}</div>` : ''}
       <div class="text">${richText(d.text)}</div>
-      ${d.topics ? `<div class="sect"><h3>المواضيع</h3><div class="list" style="padding:0">${d.topics.map(t => `<a class="card" data-go href="/digest/${t.id}"><div class="thumb" style="width:56px;height:56px;font-size:22px">🗞️</div><div class="cbody"><div class="ctitle" style="font-size:14.5px">${esc(t.topic)}</div><div class="cline">${esc(t.preview.replace(/\s+/g, ' '))}</div><div class="meta">${t.count} مصادر</div></div></a>`).join('')}</div></div>` : ''}
-      ${d.items && d.items.length ? `<div class="sect"><h3>المصادر</h3><div class="list" style="padding:0">${d.items.map(i => `<a class="card" data-go href="/item/${i.id}"><div class="thumb" style="width:56px;height:56px;font-size:22px">${thumb(i.image, KIND[i.kind] || '📘')}</div><div class="cbody"><div class="ctitle" style="font-size:14px">${esc(i.title)}</div><div class="meta">${KIND[i.kind] || ''} ${esc(i.source || '')}</div></div></a>`).join('')}</div></div>` : ''}
+      ${d.topics ? `<div class="sect"><h3>المواضيع <button class="chip" id="playAll" data-all="topics">▶ تشغيل الكل</button></h3><div class="list" style="padding:0">${d.topics.map(t => `<a class="card" data-go href="/digest/${t.id}"><div class="thumb" style="width:56px;height:56px;font-size:22px">🗞️</div><div class="cbody"><div class="ctitle" style="font-size:14.5px">${esc(t.topic)}</div><div class="cline">${esc(t.preview.replace(/\s+/g, ' '))}</div><div class="meta">${t.count} مصادر</div></div></a>`).join('')}</div></div>` : ''}
+      ${d.items && d.items.length ? `<div class="sect"><h3>المصادر <button class="chip" id="playAllItems" data-all="items">▶ تشغيل الكل</button></h3><div class="list" style="padding:0">${d.items.map(i => `<a class="card" data-go href="/item/${i.id}"><div class="thumb" style="width:56px;height:56px;font-size:22px">${thumb(i.image, KIND[i.kind] || '📘')}</div><div class="cbody"><div class="ctitle" style="font-size:14px">${esc(i.title)}</div><div class="meta">${KIND[i.kind] || ''} ${esc(i.source || '')}</div></div></a>`).join('')}</div></div>` : ''}
       ${kind === 'item' ? `<div class="rate"><div class="rq">هل كان هذا المصدر مفيداً لك؟</div><div class="fb"><button data-fb="1" class="${d.feedback === 1 ? 'on' : ''}">👍 مفيد</button><button data-fb="-1" class="${d.feedback === -1 ? 'on' : ''}">👎 غير مفيد</button></div><div class="muted" id="fbNote">${d.feedback ? 'شكراً، يتعلم الوكيل من تقييمك.' : 'تقييمك يساعد الوكيل على اختيار مصادر تناسبك.'}</div></div>` : ''}
     </div>
   </div>`;
@@ -596,6 +643,9 @@ async function openReader(kind, id) {
   $('#shareBtn').onclick = shareSheet;
   if (d.audio) setupWave(d.audio);
   $('#play').onclick = togglePlay;
+  $$('[data-all]').forEach(b => b.onclick = () => playQueue(b.dataset.all === 'topics'
+    ? d.topics.map(t => ({kind: 'digest', id: t.id, title: t.topic, image: d.image}))
+    : d.items.map(i => ({kind: 'item', id: i.id, title: i.title, image: i.image})), b));
   $$('[data-skip]').forEach(b => b.onclick = () => audio.currentTime += +b.dataset.skip);
   $('#rate').onclick = () => { const r = [1, 1.25, 1.5, 1.75, 2]; audio.playbackRate = r[(r.indexOf(audio.playbackRate) + 1) % r.length]; $('#rate').textContent = audio.playbackRate + '×'; localStorage.setItem('rate', audio.playbackRate); };
   $$('[data-fb]').forEach(b => b.onclick = () => {
